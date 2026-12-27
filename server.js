@@ -2,6 +2,8 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRobotApi } from './robot.js';
+import { synthesize, EDGE_VOICES as TTS_VOICES, ttsStatus } from './tts.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -221,7 +223,10 @@ function readBody(req, limit = MAX_BODY) {
 
 function authorized(req) {
   if (!ACCESS_CODE) return true;
-  return req.headers['x-access-code'] === ACCESS_CODE;
+  if (req.headers['x-access-code'] === ACCESS_CODE) return true;
+  // ESP32 音频播放库无法自定义请求头，允许用 ?code= 传访问码
+  const match = /[?&]code=([^&]+)/.exec(req.url || '');
+  return Boolean(match && decodeURIComponent(match[1]) === ACCESS_CODE);
 }
 
 function clientIp(req) {
@@ -804,9 +809,92 @@ async function handleStt(req, res) {
   }
 }
 
-async function handleTts(req, res) {
-  if (!API_KEY) return sendJson(res, 503, { error: '服务器未配置 ALTARE_API_KEY，无法使用云端朗读' });
+async function transcribeAudio(contentType, audioBuffer) {
+  if (!STT) throw new Error('服务器未配置语音识别（STT_API_KEY 或 ALTARE_API_KEY）');
+  const upstream = await fetch(`${STT.baseUrl}/audio/transcriptions`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${STT.apiKey}`, 'content-type': contentType },
+    body: audioBuffer,
+  });
+  const text = await upstream.text();
+  if (!upstream.ok) throw new Error(extractErrorMessage(text, upstream.status));
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error('转写服务返回了无法解析的内容');
+  }
+}
 
+// 与网页完全相同的竞速 / 深度思考 / 人设逻辑，供 ESP32 机器人接口复用
+function collectReply(rawHistory, settings = {}) {
+  return new Promise((resolve, reject) => {
+    const history = rawHistory
+      .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+      .slice(-12)
+      .map((m) => ({ role: m.role, content: m.content.slice(0, MAX_HISTORY_CHARS) }));
+    const lastUserText = [...history].reverse().find((m) => m.role === 'user')?.content || '';
+    const deepMode = settings.deepMode || 'auto';
+    const deep = deepMode === 'off' ? false : deepMode === 'on' ? true : shouldAutoDeep(lastUserText);
+    const personaKey = PERSONAS[settings.persona] ? settings.persona : DEFAULT_PERSONA;
+    const toneKey = TONES[settings.tone] ? settings.tone : 'sweet';
+    const lengthKey = REPLY_LENGTHS[settings.replyLength] ? settings.replyLength : 'adaptive';
+    const systemPrompt = [
+      SYSTEM_PROMPT,
+      PERSONAS[personaKey],
+      TONES[toneKey],
+      REPLY_LENGTHS[lengthKey],
+      '你现在装在一个可爱的小机器人身体里，有头、双手和会发光的表情灯，可以点头、摇头、挥手、跳舞；不要说自己没有实体或只能隔着屏幕聊天。',
+      deep ? DEEP_SYSTEM_HINT : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const clamp = (v, min, max, fallback) => (Number.isFinite(Number(v)) ? Math.min(max, Math.max(min, Number(v))) : fallback);
+    const chatOpts = {
+      temperature: clamp(settings.temperature, 0, 1.5, TEMPERATURE),
+      maxTokens: clamp(settings.maxTokens, 80, 3000, MAX_TOKENS),
+      graceMs: clamp(settings.raceGraceMs, 100, 5000, RACE_GRACE_MS),
+      timeoutMs: clamp(settings.routeTimeoutMs, 3000, 90000, ROUTE_TIMEOUT_MS),
+    };
+    const messages = [{ role: 'system', content: systemPrompt }, ...history];
+    const startedAt = Date.now();
+    const { race, fallback } = pickRouteSet(deep);
+    let full = '';
+    let route = '';
+    const collector = {
+      headersSent: false,
+      writeHead() { this.headersSent = true; },
+      write(chunk) {
+        for (const rawLine of String(chunk).split('\n')) {
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+          try {
+            const json = JSON.parse(payload);
+            if (json.voice_route) route = json.voice_route;
+            const delta = json.choices?.[0]?.delta?.content || json.choices?.[0]?.message?.content || '';
+            if (delta) full += delta;
+          } catch {
+            /* ignore */
+          }
+        }
+      },
+      end() {
+        if (!full.trim()) reject(new Error('模型没有返回内容'));
+        else resolve({ reply: full.trim(), route, deep });
+      },
+    };
+    if (race.length >= 2) {
+      return runRace(collector, messages, startedAt, [], { raceRoutes: race, fallbackRoutes: fallback, deep, chatOpts });
+    }
+    const sequential = [...race, ...fallback].sort((a, b) => a.tier - b.tier || a.order - b.order);
+    return runSequential(collector, sequential, messages, startedAt, [], null, deep, chatOpts);
+  });
+}
+
+const robotApi = createRobotApi({ transcribe: transcribeAudio, collectReply, readBody, sendJson });
+
+async function handleTts(req, res) {
   let payload;
   try {
     payload = JSON.parse((await readBody(req, 64 * 1024)).toString('utf8'));
@@ -816,6 +904,21 @@ async function handleTts(req, res) {
 
   const input = typeof payload?.text === 'string' ? payload.text.trim().slice(0, 2000) : '';
   if (!input) return sendJson(res, 400, { error: 'text 不能为空' });
+
+  // 中文及未显式指定 Aura 音色时，使用微软 Edge 神经网络音色（自然度远高于系统语音）
+  const wantsLocal = !payload?.voice || payload.voice === 'auto' || TTS_VOICES[payload.voice] || hasCjk(input);
+  if (wantsLocal) {
+    try {
+      const audio = await synthesize(input, {
+        voice: TTS_VOICES[payload?.voice] ? payload.voice : 'kokoro-xiaoxiao',
+        rate: Number.isFinite(Number(payload?.rate)) ? Number(payload.rate) : 1.15,
+        pitch: Number.isFinite(Number(payload?.pitch)) ? Number(payload.pitch) : 1.1,
+      });
+      return sendAudioBuffer(res, audio.buffer, audio.contentType);
+    } catch {
+      if (!API_KEY) return sendJson(res, 502, { error: '语音合成服务暂不可用' });
+    }
+  }
 
   let upstream;
   try {
@@ -842,12 +945,22 @@ async function handleTts(req, res) {
   }
 
   const audio = Buffer.from(await upstream.arrayBuffer());
+  return sendAudioBuffer(res, audio, upstream.headers.get('content-type') || 'audio/mpeg');
+}
+
+function hasCjk(text) {
+  return /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(String(text || ''));
+}
+
+function sendAudioBuffer(res, buffer, contentType) {
   res.writeHead(200, {
-    'content-type': upstream.headers.get('content-type') || 'audio/mpeg',
-    'content-length': audio.length,
+    'content-type': contentType,
+    'content-length': buffer.length,
     'cache-control': 'no-store',
+    'x-accel-buffering': 'no',
   });
-  res.end(audio);
+  res.end(buffer);
+  return undefined;
 }
 
 async function serveStatic(res, entry) {
@@ -910,7 +1023,7 @@ const server = http.createServer(async (req, res) => {
         rate: 1.15,
         pitch: 1.1,
         volume: 0.8,
-        voicePref: 'auto',
+        voicePref: 'kokoro-xiaoxiao',
         sttMode: 'browser',
         speakMode: 'stream',
         interrupt: true,
@@ -918,6 +1031,9 @@ const server = http.createServer(async (req, res) => {
         infoLevel: 'standard',
         greeting: 'sweet',
       },
+      ttsVoices: Object.entries(TTS_VOICES).map(([key, v]) => ({ key, label: v.label, name: v.name })),
+      tts: ttsStatus(),
+      robotTurn: '/api/robot/turn',
       sttModel: STT ? STT.model : '',
       ttsModel: TTS_MODEL,
       ttsVoice: TTS_VOICE,
@@ -931,6 +1047,11 @@ const server = http.createServer(async (req, res) => {
     return serveStatic(res, STATIC_FILES[route]);
   }
 
+  if (req.method === 'GET' && route.startsWith('/api/robot/audio/')) {
+    if (!authorized(req)) return sendJson(res, 401, { error: '访问码不正确' });
+    return robotApi.handleAudio(req, res, route.slice('/api/robot/audio/'.length));
+  }
+
   if (route.startsWith('/api/')) {
     if (req.method !== 'POST') return sendJson(res, 405, { error: 'method not allowed' });
     if (rateLimited(clientIp(req))) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
@@ -939,6 +1060,7 @@ const server = http.createServer(async (req, res) => {
     if (route === '/api/chat') return handleChat(req, res);
     if (route === '/api/stt') return handleStt(req, res);
     if (route === '/api/tts') return handleTts(req, res);
+    if (route === '/api/robot/turn') return robotApi.handleTurn(req, res);
     return sendJson(res, 404, { error: 'not found' });
   }
 

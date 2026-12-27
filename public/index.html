@@ -62,6 +62,7 @@
           <span class="track" aria-hidden="true"></span>
           <span class="switch-text">深度思考</span>
         </label>
+        <button class="ghost" id="genderToggle" type="button" title="一键切换女声 / 男声（Kokoro 开源音色）">女声</button>
         <button class="ghost" id="clear" type="button">清空对话</button>
       </div>
 
@@ -89,21 +90,27 @@
                 <span>③ 音调 <b id="pitchValue">1.10</b></span>
                 <input id="pitchRange" type="range" min="0.8" max="1.25" step="0.05" value="1.1" />
               </label>
-              <label class="field">
-                <span>④ 音色匹配</span>
+              <label class="field grow">
+                <span>④ 音色（免费开源 Kokoro 离线 AI 语音）</span>
                 <select id="setVoicePref">
-                  <option value="auto">自动匹配</option>
-                  <option value="female">优先女声</option>
-                  <option value="male">优先男声</option>
-                  <option value="hd">优先高清音色</option>
+                  <option value="kokoro-xiaoxiao">Kokoro · 晓晓（温柔自然女声，推荐）</option>
+                  <option value="kokoro-xiaoyi">Kokoro · 晓伊（活泼俏皮女声）</option>
+                  <option value="kokoro-xiaoni">Kokoro · 晓妮（轻柔女声）</option>
+                  <option value="kokoro-yunxi">Kokoro · 云希（阳光男声）</option>
+                  <option value="kokoro-yunyang">Kokoro · 云扬（沉稳男声）</option>
+                  <option value="browser">浏览器系统音色</option>
+                  <option value="female">系统音色 · 优先女声</option>
+                  <option value="male">系统音色 · 优先男声</option>
+                  <option value="hd">系统音色 · 优先高清</option>
                 </select>
               </label>
               <label class="field grow">
-                <span>指定系统音色（可选）</span>
+                <span>指定系统音色（仅浏览器音色时生效）</span>
                 <select id="voiceSelect">
-                  <option value="">自动（按语言匹配）</option>
+                  <option value="">自动（按偏好与语言匹配）</option>
                 </select>
               </label>
+              <button class="ghost" id="tryVoice" type="button">试听当前音色</button>
             </div>
           </div>
 

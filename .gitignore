@@ -1,4 +1,7 @@
 node_modules/
+models/
+*.wav
+*.mp3
 .env
 .env.*
 !.env.example

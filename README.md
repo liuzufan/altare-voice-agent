@@ -89,7 +89,7 @@
 | 1 | 性格预设 | `charm` 有魅力的贴心小艾（面向女生，幽默体贴、甜而不腻） | charm / warm / brisk / witty / mentor |
 | 2 | 语速 | 1.15 | 0.70–1.40 |
 | 3 | 音调 | 1.10 | 0.80–1.25 |
-| 4 | 音色匹配 | 自动匹配 | 自动 / 优先女声 / 优先男声 / 优先高清音色 / 指定系统音色 |
+| 4 | 音色 | `kokoro-xiaoxiao` 开源女声晓晓 | Kokoro 女声（晓晓/晓伊/晓妮）或男声（云希/云扬）· 浏览器系统音色 · 顶部一键女声/男声切换 |
 | 5 | 回答长度 | 视问题而定 | 视问题而定 / 极简 1 句 / 简短 2–3 句 / 充分展开 |
 | 6 | 口吻细节 | 甜一点、会撩但不越界 | 甜一点 / 自然口语＋温柔调侃 / 稳重体贴 / 活泼直爽 |
 | 7 | 创造性 temperature | 0.70 | 0–1.20 |
@@ -137,21 +137,32 @@
 | `ALTARE_API_KEY` | 否 | 仅用于 Aura 英文朗读 `/api/tts` |
 | `SYSTEM_PROMPT` | 否 | 自定义人设与说话风格 |
 
-## 七、目录与接口
+## 七、自然音色与 ESP32 小机器人
+
+- **免费开源 AI 语音（Kokoro-82M，Apache 2.0）**：`/api/tts` 默认本地离线运行 Kokoro-82M ONNX 模型，CPU 约 1 秒出一句，24kHz 自然中文；提供 3 款女声（晓晓/晓伊/晓妮）+ 2 款男声（云希/云扬），网页顶部「女声/男声」一键切换，也可在「④ 音色」细选并试听。首次运行需 `pip install kokoro-onnx soundfile "misaki[zh]"` 并把模型放到 `models/`（见 `tools/setup-kokoro.mjs`）；模型缺失时自动回退在线中文 TTS。
+- **ESP32 机器人接口**：`POST /api/robot/turn` 一次完成「录音转写 → 竞速对话 → 动作指令 → 语音合成」，返回 `{text, reply, action, audioUrl, ttsEngine, route}`；`GET /api/robot/audio/:id` 返回 MP3（5 分钟有效）。支持 `multipart/form-data` 音频或 `application/json` 的 `text` 字段，可带 `settings` 覆盖 20 项设定。访问码也支持 `?code=` 查询参数，方便 ESP32 播放库直接拉流。
+- 完整采购清单、接线表、固件与烧录步骤见 `esp32/README.md`。
+
+## 八、目录与接口
 
 ```
 voice-agent/
-├── server.js          # 静态页面 + 并发竞速 /api/chat + /api/stt + /api/tts + /health
+├── server.js          # 静态页面 + 并发竞速 /api/chat + /api/stt + /api/tts + /api/robot + /health
+├── robot.js           # ESP32 机器人回合接口与动作指令识别
+├── tts.js             # Edge 神经音色合成 + 百度回退
 ├── public/            # 前端（index.html / app.js / styles.css / favicon.svg）
+├── esp32/             # ESP32-S3 固件（esp32_robot.ino / config.h / README.md）
 ├── package.json / Procfile / .env.example / README.md
 ```
 
 - `GET /health` → `{"status":"ok","routes":4,"race":[...],"fallback":[...],"stt":false}`
-- `GET /api/config` → 线路、tier、竞速阈值、STT/TTS 可用性
+- `GET /api/config` → 线路、tier、竞速阈值、20 项默认、自然音色列表、STT/TTS 可用性
 - `POST /api/chat` → SSE：先发 `voice_route/voice_race` 元数据，再发统一格式的 `choices[0].delta.content`，最后 `[DONE]`
+- `POST /api/tts` → MP3，`{text, voice, rate, pitch}`
+- `POST /api/robot/turn` / `GET /api/robot/audio/:id` → ESP32 一站式对话与音频
 - 每个 IP 每分钟最多 60 次 API 请求
 
-## 八、本地运行与部署
+## 九、本地运行与部署
 
 ```bash
 cd voice-agent

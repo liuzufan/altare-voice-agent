@@ -18,6 +18,7 @@ const els = {
   toast: $('toast'),
   deepThink: $('deepThink'),
   persona: $('persona'),
+  genderToggle: $('genderToggle'),
   advancedSettings: $('advancedSettings'),
   voiceSelect: $('voiceSelect'),
   rateRange: $('rateRange'),
@@ -49,6 +50,7 @@ const els = {
   setGreeting: $('setGreeting'),
   applySettings: $('applySettings'),
   resetSettings: $('resetSettings'),
+  tryVoice: $('tryVoice'),
 };
 
 const SpeechRecognitionImpl = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -58,7 +60,7 @@ const DEFAULTS = {
   persona: 'charm',
   rate: 1.15,
   pitch: 1.1,
-  voicePref: 'auto',
+  voicePref: 'kokoro-xiaoxiao',
   replyLength: 'adaptive',
   tone: 'sweet',
   temperature: 0.7,
@@ -200,7 +202,10 @@ function pickVoice(lang) {
     const hit = pool.find((v) => patterns[pref].test(v.name));
     if (hit) return hit;
   }
+  const natural = /natural|online|neural|xiaoxiao|xiaoyi|yunxi|yunyang/i;
   return (
+    pool.find((v) => v.lang.replace('_', '-').toLowerCase() === target && natural.test(v.name)) ||
+    pool.find((v) => natural.test(v.name)) ||
     pool.find((v) => v.lang.replace('_', '-').toLowerCase() === target) ||
     pool[0] ||
     null
@@ -245,7 +250,8 @@ const speech = {
     }
     if (state.phase !== 'speaking') setPhase('speaking');
     this.playing = true;
-    const useServerTts = state.mode === 'server' && state.config?.serverTts && !hasCjk(text);
+    const neural = /^(kokoro-|neural-)/.test(String(state.settings.voicePref || ''));
+    const useServerTts = neural || (state.mode === 'server' && state.config?.serverTts && !hasCjk(text));
     if (useServerTts) this.playServer(text);
     else this.playBrowser(text);
   },
@@ -276,10 +282,13 @@ const speech = {
   },
   async playServer(text) {
     try {
+      const neural = /^(kokoro-|neural-)/.test(String(state.settings.voicePref || ''));
+      const body = { text, rate: state.settings.rate, pitch: state.settings.pitch };
+      if (neural) body.voice = state.settings.voicePref;
       const res = await api('/api/tts', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify(body),
       });
       if (!res.ok) throw new Error('tts failed');
       const blob = await res.blob();
@@ -801,6 +810,10 @@ function applySettingsUi() {
   els.setInfoLevel.value = s.infoLevel;
   els.setGreeting.value = s.greeting;
 
+  const male = s.voicePref === 'kokoro-yunxi' || s.voicePref === 'kokoro-yunyang' || s.voicePref === 'male';
+  els.genderToggle.textContent = male ? '男声' : '女声';
+  els.genderToggle.title = male ? '当前男声，点我切女声' : '当前女声，点我切男声';
+
   els.badge.hidden = s.infoLevel === 'none';
   if (s.infoLevel === 'none') els.hint.hidden = true;
   updateHint();
@@ -975,7 +988,21 @@ async function init() {
   });
   els.voiceSelect.addEventListener('change', () => {
     state.settings.voiceURI = els.voiceSelect.value;
+    if (state.settings.voiceURI) state.settings.voicePref = 'browser';
     saveSettings(state.settings.voiceURI ? '已指定系统音色' : '已恢复自动匹配音色');
+  });
+  els.genderToggle.addEventListener('click', () => {
+    const male = state.settings.voicePref === 'kokoro-yunxi' || state.settings.voicePref === 'kokoro-yunyang' || state.settings.voicePref === 'male';
+    state.settings.voicePref = male ? 'kokoro-xiaoxiao' : 'kokoro-yunxi';
+    saveSettings(male ? '已切换为 Kokoro 女声 · 晓晓' : '已切换为 Kokoro 男声 · 云希');
+    state.speakAborted = false;
+    speech.reset();
+    speech.push(male ? '换回晓晓啦，这样听起来更温柔一些～' : '我是云希，男声频道上线啦～');
+  });
+  els.tryVoice.addEventListener('click', () => {
+    state.speakAborted = false;
+    speech.reset();
+    speech.push('嗨～我是小艾，这个声音听起来自然一点吗？');
   });
   els.applySettings.addEventListener('click', () => readAdvancedSettings(false));
   els.resetSettings.addEventListener('click', () => {
