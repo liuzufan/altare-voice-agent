@@ -1,0 +1,13 @@
+{
+  "name": "altare-voice-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AI voice conversation agent hosted on Altare App Hosting",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js"
+  }
+}
