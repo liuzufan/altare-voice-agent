@@ -1,76 +1,110 @@
-# 语音助手（Altare 语音对话智能体 · 三线路 0 成本版）
+# 语音助手（Altare 语音对话智能体 · 并发竞速 0 成本版）
 
-一个可直接部署在 Altare App Hosting 上的 AI 语音对话智能体：点一下麦克风说话，大模型流式回答，再自动朗读出来。零运行时依赖（只用 Node.js 内置模块），启动快、内存占用小，适合 4 GB 内存的免费档。
+一个可直接部署在 Altare App Hosting 上的 AI 语音对话智能体：点一下麦克风说话，多个模型**同时生成候选回答**，按「质量优先 + 延迟阈值」选出胜者流式返回，并**逐句朗读**（首句生成完即开始播报，参考小智开源方案的流式思路）。零运行时依赖（只用 Node.js 内置模块），适合 4 GB 内存的免费档。
 
-## 0 成本线路（主力 → 备用自动切换）
+## 一、模型优先级规则（tier）
 
-对话按顺序尝试，某条线路报错、超时（默认 20 秒）或额度用尽（429）时，自动切到下一条；前端角标会显示实际回答的线路，切换到备用时会提示。
+`LLM_ROUTES` 是 JSON 数组，每条线路用两个字段决定角色：
 
-| 顺序 | 线路 | 模型 | 免费额度 | 特点 |
+| 字段 | 含义 |
+| --- | --- |
+| `tier` | 质量档次，**数字越小档次越高**。T1 = 最高质量（GLM-5.3-Flash），T2 = 快而稍低（GLM-4.7-Flash），T3/T4 = 兜底 |
+| `race` | `true` = 参与并发竞速（同时请求、抢首字）；`false` = 仅当竞速全部失败时按 tier 顺序兜底 |
+
+不写 `tier` 时按数组顺序编号；不写 `race` 时前两条自动参与竞速。最多同时竞速 `RACE_MAX`（默认 3）条。
+
+推荐配置（0 成本）：
+
+| 角色 | 线路 / 模型 | tier | race | 免费额度 |
 | --- | --- | --- | --- | --- |
-| 主力 | 智谱开放平台（国内直连） | `glm-4.7-flash` | 输入输出全免费、不限 token、并发 1 | 中文最好、无每日次数限制；已默认关闭深度思考以降低延迟 |
-| 备用 1 | NVIDIA NIM（`integrate.api.nvidia.com`） | `z-ai/glm-5.3-flash` | 40 RPM、约 10,000 次/天（以账户面板为准） | 中文强、额度远大于 Groq/OpenRouter；共享队列高峰可能 15 秒超时，偶发 503 |
-| 备用 2 | NVIDIA NIM | `nvidia/nemotron-3.5-lightning-30b-a3b` | 同上（与备用 1 共用账户限额） | 30B/3B 激活轻量模型，实测 0.3 秒返回；中文一般，只做快速兜底 |
-| 备用 3 | Groq | `qwen/qwen3.8-27b` | 10 RPM / 100 次/天 / 8K TPM / 200K token/天 | LPU 硬件最快，适合短语音回复；每天 100 次 |
-| 备用 4（可选） | OpenRouter | `z-ai/glm-5.3:free` | 20 RPM / 50 次/天（UTC 0 点重置） | 最后兜底，需另注册 OpenRouter |
+| 竞速 1（高质量） | NVIDIA NIM `z-ai/glm-5.3-flash` | 1 | true | 40 RPM、约 10,000 次/天 |
+| 竞速 2（快） | 智谱 `glm-4.7-flash`（关闭思考） | 2 | true | 不限 token、并发 1 |
+| 兜底 1 | NVIDIA NIM `nvidia/nemotron-3.5-lightning-30b-a3b` | 3 | false | 与 T1 共用额度，轻量 0.3s 级 |
+| 兜底 2 | Groq `qwen/qwen3.8-27b` | 4 | false | 10 RPM / 100 次/天 |
 
-> NVIDIA NIM 注意：免费 Key 需要 NVIDIA 开发者账号 + 手机短信验证（+86 号码有收不到验证码的反馈）；首次调用某模型可能要先在 build.nvidia.com 模型页点一次 “Try API” 激活；免费层条款仅限原型/评估，输入输出会被记录用于改进 NVIDIA 产品，不要发敏感内容；`deepseek-ai/deepseek-v4.1-flash` 和 `gpt-oss-120b` 的免费端点已下线，不要配置。
+## 二、延迟判定阈值与决策逻辑
 
-语音部分默认全部走浏览器自带能力（Web Speech 识别 + `speechSynthesis` 朗读），**同样 0 成本**。可选配置 Groq Whisper 做云端识别（免费 10 RPM / 100 次/天 / 约 2 小时音频/天）。
+**延迟指标 = TTFT（首字时间）**：从服务端发出请求到收到第一个 `delta.content` 的时间，不含 `reasoning_content`。因为回答逐句朗读，用户感知的响应速度主要由首字决定。
 
-## 环境变量
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `RACE_GRACE_MS`（Δ） | **500 ms** | 质量等待窗口：快模型先出首字后，最多再等高质量模型多久。TTFT 差距 ≤ Δ 视为「延迟差距不大」→ 用高质量；> Δ 视为「差距明显」→ 用快模型 |
+| `RACE_TIMEOUT_MS` | 10000 ms | 所有竞速线路都未出首字的总超时，到点全部中止并转顺序兜底 |
+| `ROUTE_TIMEOUT_MS` | 20000 ms | 单条线路等待响应头的超时 |
+| `MAX_TOKENS` | 320 | 语音回答够用即可，越短生成越快 |
 
-在 Altare 控制台应用的 **Deployments → Settings → Variables** 里设置（或用 `altr env set`），完整示例见 `.env.example`：
+**决策表（按优先级从上到下匹配）：**
+
+| # | 条件 | 采用 | reason |
+| --- | --- | --- | --- |
+| 1 | 最高档线路（T1）最先出首字 | T1 | `quality_first` |
+| 2 | 快模型先出首字，T1 在 Δ（500ms）内也出首字（TTFT 差 ≤ 500ms） | T1 | `quality_within_window` |
+| 3 | 快模型先出首字，T1 超过 Δ 仍未出首字 | 先出首字的最快线路（T2） | `fast_gap_exceeded` |
+| 4 | T1 报错 / 超时 / 空响应 | 当前已出首字的最好线路（T2） | `quality_unavailable` |
+| 5 | 只剩一条线路可用 | 该线路 | `fast_only` |
+| 6 | 竞速线路全部失败，或 10s 内全部无首字 | 按 tier 顺序尝试 `race:false` 线路 | `fallback` |
+| 7 | 所有线路都失败 | HTTP 502 + 每条线路失败原因 | — |
+
+**降级与切换细节：**
+
+- 所有竞速线路的 token 在提交前都缓存在各自缓冲区；一旦提交，先回放胜者已缓冲的 token，再实时转发后续 token，**不丢字、不重复**
+- 提交瞬间中止其余线路的 HTTP 请求（`AbortController`），避免浪费额度
+- 流已经开始后不再切换线路；胜者中途断流则直接结束本次回答（已输出内容保留）
+- 每次回答通过 SSE 返回 `voice_race` 元数据：`reason`、`winner`（模型、tier、ttftMs）、`gapMs`、`candidates`（每条线路的状态、TTFT、错误）
+- 前端在回答气泡下方显示一行小字，例如：`NVIDIA GLM-5.3-Flash · 首字 0.62s · 比快模型慢 210ms（≤ 500ms，质量优先） · 其他：glm-4.7-flash 0.41s`
+
+## 三、其他响应速度优化
+
+| 优化 | 做法 |
+| --- | --- |
+| 逐句流式朗读 | 前端按句末标点（。！？!?；; 及英文句点）切句，第一句生成完立即开始 TTS，不等整段回答（参考小智的首句早播报） |
+| 并发竞速降长尾 | 同时请求 T1/T2，T1 慢超 500ms 就用 T2，避免被单家高峰队列拖到数秒 |
+| 关闭思考模式 | 智谱线路 `extraBody: {"thinking":{"type":"disabled"}}`，避免推理 token 拖慢首字 |
+| 缩短输入 | 只带最近 8 条历史、每条 ≤ 600 字；`max_tokens=320`；系统提示词精简 |
+| 流式上游 | 所有线路 `stream:true`，服务端解析 SSE 后以统一格式转发 |
+| 连接复用 | Node 内置 fetch（undici）自动复用 TLS 连接 |
+
+## 四、环境变量
+
+完整示例见 `.env.example`：
 
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
-| `LLM_ROUTES` | 是 | JSON 数组，按「主力 → 备用」顺序排列，每项 `{name, baseUrl, apiKey, model, extraBody?}` |
-| `ACCESS_CODE` | 建议 | 设置后访问页面需要输入访问码，防止公开链接被刷 |
-| `STT_BASE_URL` / `STT_API_KEY` / `STT_MODEL` | 否 | 云端语音识别（OpenAI 兼容，如 Groq Whisper）；不填则用浏览器识别 |
+| `LLM_ROUTES` | 是 | JSON 数组，每项 `{name, baseUrl, apiKey, model, tier, race, extraBody?, headers?}` |
+| `ACCESS_CODE` | 建议 | 访问码，防止公开链接被刷 |
+| `RACE_GRACE_MS` / `RACE_TIMEOUT_MS` / `RACE_MAX` | 否 | 竞速阈值，默认 500 / 10000 / 3 |
+| `ROUTE_TIMEOUT_MS` / `MAX_TOKENS` | 否 | 默认 20000 / 320 |
+| `STT_BASE_URL` / `STT_API_KEY` / `STT_MODEL` | 否 | 云端语音识别（如 Groq Whisper），不填用浏览器识别 |
+| `ALTARE_API_KEY` | 否 | 仅用于 Aura 英文朗读 `/api/tts` |
 | `SYSTEM_PROMPT` | 否 | 自定义人设与说话风格 |
-| `MAX_TOKENS` | 否 | 单次回答最大 token，默认 400 |
-| `ROUTE_TIMEOUT_MS` | 否 | 单条线路等待响应头的超时，默认 20000 |
-| `ALTARE_API_KEY` | 否 | 仅用于 Aura 英文朗读（`/api/tts`），不配则英文也走浏览器朗读 |
 
-`LLM_ROUTES` 示例（单行 JSON）：
-
-```json
-[{"name":"主力 · 智谱 GLM-4.7-Flash","baseUrl":"https://open.bigmodel.cn/api/paas/v4","apiKey":"智谱KEY","model":"glm-4.7-flash","extraBody":{"thinking":{"type":"disabled"}}},{"name":"备用1 · NVIDIA GLM-5.3-Flash","baseUrl":"https://integrate.api.nvidia.com/v1","apiKey":"nvapi-...","model":"z-ai/glm-5.3-flash"},{"name":"备用2 · NVIDIA Nemotron 3.5 Lightning","baseUrl":"https://integrate.api.nvidia.com/v1","apiKey":"nvapi-...","model":"nvidia/nemotron-3.5-lightning-30b-a3b"},{"name":"备用3 · Groq Qwen3.8-27B","baseUrl":"https://api.groq.com/openai/v1","apiKey":"gsk_...","model":"qwen/qwen3.8-27b"}]
-```
-
-## 目录
+## 五、目录与接口
 
 ```
 voice-agent/
-├── server.js          # Node.js 服务：静态页面 + 多线路 /api/chat + /api/stt + /api/tts + /health
-├── public/            # 前端页面（index.html / app.js / styles.css / favicon.svg）
-├── package.json
-├── Procfile           # web: node server.js
-├── .env.example       # 三条线路的环境变量模板
-└── README.md
+├── server.js          # 静态页面 + 并发竞速 /api/chat + /api/stt + /api/tts + /health
+├── public/            # 前端（index.html / app.js / styles.css / favicon.svg）
+├── package.json / Procfile / .env.example / README.md
 ```
 
-## 工作方式
+- `GET /health` → `{"status":"ok","routes":4,"race":[...],"fallback":[...],"stt":false}`
+- `GET /api/config` → 线路、tier、竞速阈值、STT/TTS 可用性
+- `POST /api/chat` → SSE：先发 `voice_route/voice_race` 元数据，再发统一格式的 `choices[0].delta.content`，最后 `[DONE]`
+- 每个 IP 每分钟最多 60 次 API 请求
 
-- `POST /api/chat`：校验请求 → 依次尝试 `LLM_ROUTES` 中的线路 → 第一条成功返回的线路以 SSE 流式转发给浏览器，并在流开头写入 `{"voice_route": "...", "voice_fallback": true/false}`；全部失败返回 502 与每条线路的失败原因
-- 流已开始后不再切换线路（避免重复输出）；只有「响应头到达前」的失败才触发切换
-- `GET /health`：`{"status":"ok","routes":3,"stt":false}`，可用作 Altare 健康检查路径
-- 每个 IP 每分钟最多 40 次 API 请求；历史只保留最近 12 条，单条最长 4000 字符
-
-## 本地运行
+## 六、本地运行与部署
 
 ```bash
 cd voice-agent
 export ACCESS_CODE=1234
-export LLM_ROUTES='[{"name":"主力 · 智谱","baseUrl":"https://open.bigmodel.cn/api/paas/v4","apiKey":"你的KEY","model":"glm-4.7-flash","extraBody":{"thinking":{"type":"disabled"}}}]'
+export LLM_ROUTES='[{"name":"高质量","baseUrl":"https://integrate.api.nvidia.com/v1","apiKey":"nvapi-...","model":"z-ai/glm-5.3-flash","tier":1,"race":true},{"name":"快","baseUrl":"https://open.bigmodel.cn/api/paas/v4","apiKey":"...","model":"glm-4.7-flash","tier":2,"race":true,"extraBody":{"thinking":{"type":"disabled"}}}]'
 node server.js
-# 打开 http://localhost:3000
 ```
 
-## 部署到 Altare
+部署：推送到 GitHub → 控制台 **Apps → New app → GitHub repository** → 设置 `LLM_ROUTES`、`ACCESS_CODE` → 健康检查路径 `/health` → 之后每次 push 自动部署或 `altr deploy`。
 
-1. 把本目录推送到 GitHub 仓库
-2. 控制台 **Apps → New app → GitHub repository** 选择该仓库，区域选离你近的（如 `nl-ams`、`us-lax`、`us-dal`）
-3. 设置环境变量 `LLM_ROUTES` 与 `ACCESS_CODE`
-4. 健康检查路径填 `/health`
-5. 之后每次 `git push` 自动部署，或本地执行 `altr deploy`
+本地策略自测（7 个场景：质量优先、超阈值降速、高质量故障、全断线兜底、高质量最快、慢 3 秒早切、全失败 502）：
+
+```bash
+node ../tools/race-test.mjs
+```

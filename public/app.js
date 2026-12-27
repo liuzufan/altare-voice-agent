@@ -25,13 +25,13 @@ const state = {
   mode: 'browser',
   lang: 'zh-CN',
   phase: 'idle',
+  generating: false,
+  speakAborted: false,
   messages: [],
   recognition: null,
   recorder: null,
   stream: null,
   chunks: [],
-  audio: null,
-  audioUrl: null,
   accessCode: sessionStorage.getItem('accessCode') || '',
   toastTimer: 0,
 };
@@ -42,7 +42,7 @@ function toast(message) {
   clearTimeout(state.toastTimer);
   state.toastTimer = setTimeout(() => {
     els.toast.hidden = true;
-  }, 3400);
+  }, 3600);
 }
 
 function scrollLog() {
@@ -91,23 +91,6 @@ async function readError(res) {
   }
 }
 
-function stopSpeaking() {
-  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-  if (state.audio) {
-    try {
-      state.audio.pause();
-    } catch {
-      /* ignore */
-    }
-    state.audio = null;
-  }
-  if (state.audioUrl) {
-    URL.revokeObjectURL(state.audioUrl);
-    state.audioUrl = null;
-  }
-  if (state.phase === 'speaking') setPhase('idle');
-}
-
 function hasCjk(text) {
   return /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(text);
 }
@@ -122,61 +105,125 @@ function pickVoice(lang) {
   );
 }
 
-function browserSpeak(text) {
-  if (!('speechSynthesis' in window)) {
-    setPhase('idle');
-    return;
-  }
-  const utter = new SpeechSynthesisUtterance(text);
-  utter.lang = state.lang;
-  utter.rate = 1;
-  utter.pitch = 1;
-  const voice = pickVoice(state.lang);
-  if (voice) utter.voice = voice;
-  utter.onend = () => {
-    if (state.phase === 'speaking') setPhase('idle');
-  };
-  utter.onerror = () => {
-    if (state.phase === 'speaking') setPhase('idle');
-  };
-  window.speechSynthesis.speak(utter);
-}
+/* ---------------- 逐句流式朗读（参考小智：首句生成完即开始播报） ---------------- */
+const speech = {
+  queue: [],
+  playing: false,
+  audio: null,
+  audioUrl: null,
+  reset() {
+    this.queue = [];
+    this.playing = false;
+    if (this.audio) {
+      try {
+        this.audio.pause();
+      } catch {
+        /* ignore */
+      }
+      this.audio = null;
+    }
+    if (this.audioUrl) {
+      URL.revokeObjectURL(this.audioUrl);
+      this.audioUrl = null;
+    }
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  },
+  push(text) {
+    const clean = (text || '').trim();
+    if (!clean || state.speakAborted) return;
+    this.queue.push(clean);
+    this.pump();
+  },
+  pump() {
+    if (this.playing) return;
+    const text = this.queue.shift();
+    if (!text) {
+      if (!state.generating && state.phase === 'speaking') setPhase('idle');
+      return;
+    }
+    if (state.phase !== 'speaking') setPhase('speaking');
+    this.playing = true;
+    const useServerTts = state.mode === 'server' && state.config?.serverTts && !hasCjk(text);
+    if (useServerTts) this.playServer(text);
+    else this.playBrowser(text);
+  },
+  finishOne() {
+    this.playing = false;
+    if (this.queue.length > 0) {
+      this.pump();
+      return;
+    }
+    if (!state.generating && state.phase === 'speaking') setPhase('idle');
+  },
+  playBrowser(text) {
+    if (!('speechSynthesis' in window)) {
+      this.finishOne();
+      return;
+    }
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = state.lang;
+    utter.rate = 1;
+    utter.pitch = 1;
+    const voice = pickVoice(state.lang);
+    if (voice) utter.voice = voice;
+    utter.onend = () => this.finishOne();
+    utter.onerror = () => this.finishOne();
+    window.speechSynthesis.speak(utter);
+  },
+  async playServer(text) {
+    try {
+      const res = await api('/api/tts', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text }),
+      });
+      if (!res.ok) throw new Error('tts failed');
+      const blob = await res.blob();
+      if (state.speakAborted) {
+        this.finishOne();
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      this.audio = audio;
+      this.audioUrl = url;
+      const done = () => {
+        if (this.audio === audio) this.audio = null;
+        if (this.audioUrl === url) {
+          URL.revokeObjectURL(url);
+          this.audioUrl = null;
+        }
+        this.finishOne();
+      };
+      audio.onended = done;
+      audio.onerror = done;
+      await audio.play();
+    } catch {
+      this.playBrowser(text);
+    }
+  },
+};
 
-async function serverSpeak(text) {
-  try {
-    const res = await api('/api/tts', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ text }),
-    });
-    if (!res.ok) throw new Error(await readError(res));
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    state.audioUrl = url;
-    const audio = new Audio(url);
-    state.audio = audio;
-    audio.onended = () => {
-      if (state.phase === 'speaking') setPhase('idle');
-    };
-    audio.onerror = () => {
-      if (state.phase === 'speaking') setPhase('idle');
-    };
-    await audio.play();
-  } catch {
-    browserSpeak(text);
+// 按句切分：句末标点（。！？!?；;\n 以及后跟空格/结尾的英文句点）即切一句
+function splitSentences(text) {
+  const sentences = [];
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    let isEnd = '。！？!?；;\n'.includes(ch);
+    if (ch === '.') {
+      const next = text[i + 1];
+      if (next === undefined || next === ' ' || next === '\n') isEnd = true;
+    }
+    if (!isEnd) continue;
+    let j = i + 1;
+    while (j < text.length && '。！？!?；;”’"\''.includes(text[j])) j += 1;
+    const sentence = text.slice(start, j).trim();
+    if (sentence) sentences.push(sentence);
+    start = j;
+    i = j - 1;
   }
-}
-
-function speak(text) {
-  if (!text) {
-    setPhase('idle');
-    return;
-  }
-  stopSpeaking();
-  setPhase('speaking');
-  const useServerTts = state.mode === 'server' && state.config?.serverTts && !hasCjk(text);
-  if (useServerTts) serverSpeak(text);
-  else browserSpeak(text);
+  return { sentences, rest: text.slice(start) };
 }
 
 function startBrowserRecognition() {
@@ -324,20 +371,54 @@ async function sendAudio(blob) {
 
 function handleUserText(raw) {
   const text = raw.trim();
-  if (!text || state.phase === 'thinking') return;
-  stopSpeaking();
+  if (!text || state.generating) return;
+  state.speakAborted = false;
+  speech.reset();
   state.messages.push({ role: 'user', content: text });
   addBubble('user', text);
   askLlm();
 }
 
+function addRouteMeta(bubble, race, routeName) {
+  if (!race || !race.winner) return;
+  const parts = [];
+  if (race.winner.ttftMs != null) parts.push(`首字 ${(race.winner.ttftMs / 1000).toFixed(2)}s`);
+  if (race.reason === 'quality_within_window' && race.gapMs != null) {
+    parts.push(`比快模型慢 ${race.gapMs}ms（≤ ${race.graceMs}ms，质量优先）`);
+  } else if (race.reason === 'fast_gap_exceeded') {
+    parts.push(`高质量模型超过 ${race.graceMs}ms 未出首字，速度优先`);
+  } else if (race.reason === 'quality_first') {
+    parts.push('最快且质量最高');
+  } else if (race.reason === 'quality_unavailable') {
+    parts.push('高质量模型不可用，已降级');
+  } else if (race.reason === 'fast_only') {
+    parts.push('仅此线路可用');
+  } else if (race.reason === 'fallback') {
+    parts.push('竞速线路全部失败，走顺序兜底');
+  }
+  const others = (race.candidates || []).filter((c) => c.status !== 'winner' && c.ttftMs != null);
+  if (others.length > 0) {
+    parts.push(`其他：${others.map((c) => `${c.model} ${(c.ttftMs / 1000).toFixed(2)}s`).join('、')}`);
+  }
+  const meta = document.createElement('div');
+  meta.className = 'meta';
+  meta.textContent = `${routeName} · ${parts.join(' · ')}`;
+  bubble.insertAdjacentElement('afterend', meta);
+  scrollLog();
+}
+
 async function askLlm() {
   setPhase('thinking');
+  state.generating = true;
+  state.speakAborted = false;
+  speech.reset();
   const bubble = addBubble('assistant', '', true);
   let full = '';
+  let ttsBuffer = '';
+  let raceMeta = null;
 
   try {
-    const history = state.messages.slice(-12);
+    const history = state.messages.slice(-8);
     const res = await api('/api/chat', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -364,8 +445,13 @@ async function askLlm() {
         try {
           const chunk = JSON.parse(payload);
           if (chunk.voice_route) {
+            raceMeta = chunk.voice_race || null;
             els.badge.textContent = `当前线路：${chunk.voice_route}`;
-            if (chunk.voice_fallback) toast(`主力线路不可用，已自动切换到 ${chunk.voice_route}`);
+            if (raceMeta?.reason === 'fast_gap_exceeded') {
+              toast(`高质量模型超过 ${raceMeta.graceMs}ms 未出首字，已采用更快的 ${chunk.voice_route}`);
+            } else if (chunk.voice_fallback) {
+              toast(`已自动切换到 ${chunk.voice_route}`);
+            }
             continue;
           }
           const delta = chunk.choices?.[0]?.delta?.content || chunk.choices?.[0]?.message?.content || '';
@@ -373,6 +459,12 @@ async function askLlm() {
             full += delta;
             bubble.textContent = full;
             scrollLog();
+            ttsBuffer += delta;
+            const { sentences, rest } = splitSentences(ttsBuffer);
+            if (sentences.length > 0) {
+              sentences.forEach((s) => speech.push(s));
+              ttsBuffer = rest;
+            }
           }
         } catch {
           /* ignore keep-alive or partial frames */
@@ -383,15 +475,21 @@ async function askLlm() {
     bubble.classList.remove('pending');
     if (!full.trim()) {
       bubble.textContent = '（模型没有返回内容）';
+      state.generating = false;
       setPhase('idle');
       return;
     }
     state.messages.push({ role: 'assistant', content: full });
-    speak(full);
+    if (raceMeta) addRouteMeta(bubble, raceMeta, els.badge.textContent.replace(/^当前线路：/, '') || '');
+    const tail = ttsBuffer.trim();
+    if (tail) speech.push(tail);
+    state.generating = false;
+    if (!speech.playing && speech.queue.length === 0 && state.phase === 'speaking') setPhase('idle');
   } catch (err) {
     bubble.remove();
     addBubble('error', err.message || '请求失败，请稍后重试');
     toast(err.message || '请求失败，请稍后重试');
+    state.generating = false;
     setPhase('idle');
   }
 }
@@ -404,10 +502,12 @@ function toggleOrb() {
     return;
   }
   if (state.phase === 'speaking') {
-    stopSpeaking();
+    state.speakAborted = true;
+    speech.reset();
+    setPhase('idle');
     return;
   }
-  stopSpeaking();
+  speech.reset();
   if (state.mode === 'browser') startBrowserRecognition();
   else startServerRecording();
 }
@@ -415,8 +515,8 @@ function toggleOrb() {
 function updateHint() {
   els.hint.textContent =
     state.mode === 'browser'
-      ? '语音识别与朗读在浏览器内完成，推荐 Chrome / Edge；对话线路按「主力 → 备用」自动切换。'
-      : '识别使用云端 Whisper，中文回复自动改用浏览器朗读；对话线路按「主力 → 备用」自动切换。';
+      ? '语音识别与朗读在浏览器内完成，推荐 Chrome / Edge；对话并发请求多条线路竞速，质量优先、慢超阈值自动用更快模型。'
+      : '识别使用云端 Whisper，中文回复自动改用浏览器朗读；对话并发请求多条线路竞速，质量优先、慢超阈值自动用更快模型。';
 }
 
 async function init() {
@@ -427,12 +527,20 @@ async function init() {
     const res = await fetch('/api/config');
     state.config = await res.json();
   } catch {
-    state.config = { routes: [], serverStt: false, serverTts: false, accessRequired: false, sttModel: '', ttsModel: '', ttsVoice: '' };
+    state.config = { routes: [], race: { lanes: [], fallbacks: [], graceMs: 500 }, serverStt: false, serverTts: false, accessRequired: false, sttModel: '', ttsModel: '', ttsVoice: '' };
     toast('无法读取服务配置');
   }
 
   const routes = Array.isArray(state.config.routes) ? state.config.routes : [];
-  if (routes.length > 0) {
+  const race = state.config.race || { lanes: [], fallbacks: [], graceMs: 500 };
+  if (race.lanes && race.lanes.length >= 2) {
+    els.badge.textContent = `并发竞速 ${race.lanes.length} 路 · 兜底 ${(race.fallbacks || []).length} 路`;
+    els.badge.title = [
+      ...race.lanes.map((r, i) => `竞速${i + 1}（档次 T${r.tier}）：${r.name} · ${r.model}`),
+      ...(race.fallbacks || []).map((r, i) => `兜底${i + 1}（档次 T${r.tier}）：${r.name} · ${r.model}`),
+      `质量等待窗口 Δ = ${race.graceMs}ms`,
+    ].join('\n');
+  } else if (routes.length > 0) {
     els.badge.textContent = routes.length > 1 ? `主力 ${routes[0].name} · 备用 ${routes.length - 1} 条` : `线路 ${routes[0].name}`;
     els.badge.title = routes.map((r, i) => `${i === 0 ? '主力' : `备用${i}`}：${r.name}（${r.model} @ ${r.host}）`).join('\n');
   } else {
@@ -464,7 +572,8 @@ async function init() {
   els.orb.addEventListener('click', toggleOrb);
 
   els.clear.addEventListener('click', () => {
-    stopSpeaking();
+    state.speakAborted = true;
+    speech.reset();
     state.messages = [];
     els.log.innerHTML = '';
     toast('已清空对话');

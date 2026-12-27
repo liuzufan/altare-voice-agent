@@ -15,8 +15,13 @@ const LLM_MODEL = process.env.LLM_MODEL || 'glm-5.3-flash';
 const TTS_MODEL = process.env.TTS_MODEL || 'aura-2-en';
 const TTS_VOICE = process.env.TTS_VOICE || 'luna';
 const ACCESS_CODE = process.env.ACCESS_CODE || '';
-const MAX_TOKENS = Number(process.env.MAX_TOKENS || 400);
+const MAX_TOKENS = Number(process.env.MAX_TOKENS || 320);
 const ROUTE_TIMEOUT_MS = Number(process.env.ROUTE_TIMEOUT_MS || 20000);
+
+// 竞速（hedged racing）参数
+const RACE_GRACE_MS = Number(process.env.RACE_GRACE_MS || 500); // 质量等待窗口 Δ：快模型首字后，最多再等高质量模型多久
+const RACE_TIMEOUT_MS = Number(process.env.RACE_TIMEOUT_MS || 10000); // 所有竞速线路都无首字时的总超时
+const RACE_MAX = Math.max(1, Number(process.env.RACE_MAX || 3)); // 最多同时竞速几条线路
 
 const SYSTEM_PROMPT =
   process.env.SYSTEM_PROMPT ||
@@ -28,8 +33,9 @@ const SYSTEM_PROMPT =
   ].join('');
 
 const MAX_BODY = 25 * 1024 * 1024;
-const MAX_HISTORY = 20;
-const RATE_LIMIT = 40;
+const MAX_HISTORY = 8; // 只带最近 8 条，减少 prefill 延迟
+const MAX_HISTORY_CHARS = 600;
+const RATE_LIMIT = 60;
 const RATE_WINDOW_MS = 60_000;
 
 const STATIC_FILES = {
@@ -40,19 +46,23 @@ const STATIC_FILES = {
   '/favicon.svg': { file: 'favicon.svg', type: 'image/svg+xml' },
 };
 
-function normalizeRoute(raw, fallbackName) {
+function normalizeRoute(raw, index) {
   if (!raw || typeof raw !== 'object') return null;
   const baseUrl = typeof raw.baseUrl === 'string' ? raw.baseUrl.trim().replace(/\/+$/, '') : '';
   const apiKey = typeof raw.apiKey === 'string' ? raw.apiKey.trim() : '';
   const model = typeof raw.model === 'string' ? raw.model.trim() : '';
   if (!baseUrl || !apiKey || !model) return null;
+  const tier = Number(raw.tier);
   return {
-    name: String(raw.name || fallbackName || model).slice(0, 48),
+    name: String(raw.name || `线路 ${index + 1}`).slice(0, 48),
     baseUrl,
     apiKey,
     model,
+    tier: Number.isFinite(tier) && tier > 0 ? tier : null, // 数字越小档次越高
+    race: raw.race === true ? true : raw.race === false ? false : null, // true 参与并发竞速，false 仅作顺序兜底
     extraBody: raw.extraBody && typeof raw.extraBody === 'object' ? raw.extraBody : null,
     headers: raw.headers && typeof raw.headers === 'object' ? raw.headers : null,
+    order: index,
   };
 }
 
@@ -64,7 +74,7 @@ function loadRoutes() {
       const parsed = JSON.parse(process.env.LLM_ROUTES);
       if (Array.isArray(parsed)) {
         parsed.forEach((item, index) => {
-          const route = normalizeRoute(item, `线路 ${index + 1}`);
+          const route = normalizeRoute(item, index);
           if (route) routes.push(route);
         });
       } else {
@@ -81,8 +91,22 @@ function loadRoutes() {
       baseUrl: BASE_URL,
       apiKey: API_KEY,
       model: LLM_MODEL,
+      tier: 1,
+      race: true,
       extraBody: null,
       headers: null,
+      order: 0,
+    });
+  }
+
+  routes.forEach((route, index) => {
+    if (route.tier === null) route.tier = index + 1;
+  });
+
+  // 没有显式 race 标记时：前两条（最多 RACE_MAX 条）自动参与竞速
+  if (!routes.some((r) => r.race === true)) {
+    routes.forEach((route, index) => {
+      route.race = index < Math.min(2, routes.length);
     });
   }
 
@@ -108,6 +132,10 @@ function loadStt() {
 }
 
 const ROUTES = loadRoutes();
+const RACE_ROUTES = ROUTES.filter((r) => r.race)
+  .sort((a, b) => a.tier - b.tier || a.order - b.order)
+  .slice(0, RACE_MAX);
+const FALLBACK_ROUTES = ROUTES.filter((r) => !RACE_ROUTES.includes(r)).sort((a, b) => a.tier - b.tier || a.order - b.order);
 const STT = loadStt();
 
 const hits = new Map();
@@ -176,31 +204,403 @@ function extractErrorMessage(text, status) {
   return message || `上游返回 ${status}`;
 }
 
-async function callRoute(route, payload) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ROUTE_TIMEOUT_MS);
+function safeHost(value) {
   try {
-    const body = {
-      model: route.model,
-      messages: payload.messages,
-      stream: true,
-      max_tokens: MAX_TOKENS,
-      ...(route.extraBody || {}),
-    };
-    const upstream = await fetch(`${route.baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${route.apiKey}`,
-        'content-type': 'application/json',
-        ...(route.headers || {}),
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-    return upstream;
-  } finally {
-    clearTimeout(timer);
+    return new URL(value).host;
+  } catch {
+    return '';
   }
+}
+
+function sseData(obj) {
+  return `data: ${JSON.stringify(obj)}\n\n`;
+}
+
+function buildUpstreamBody(route, messages) {
+  return JSON.stringify({
+    model: route.model,
+    messages,
+    stream: true,
+    max_tokens: MAX_TOKENS,
+    ...(route.extraBody || {}),
+  });
+}
+
+function upstreamHeaders(route) {
+  return {
+    authorization: `Bearer ${route.apiKey}`,
+    'content-type': 'application/json',
+    ...(route.headers || {}),
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* 顺序兜底：竞速线路全部失败后，按 tier 从小到大逐条尝试               */
+/* ------------------------------------------------------------------ */
+async function runSequential(res, routes, messages, startedAt, failures, pre) {
+  let headersSent = Boolean(pre?.headersSent);
+
+  for (const route of routes) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ROUTE_TIMEOUT_MS);
+    let upstream;
+    try {
+      upstream = await fetch(`${route.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: upstreamHeaders(route),
+        body: buildUpstreamBody(route, messages),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      clearTimeout(timer);
+      failures.push(`${route.name}: ${err?.name === 'AbortError' ? '响应超时' : err?.message || '网络错误'}`);
+      continue;
+    }
+    clearTimeout(timer);
+
+    if (!upstream.ok || !upstream.body) {
+      const detail = await upstream.text().catch(() => '');
+      failures.push(`${route.name}: ${extractErrorMessage(detail, upstream.status)}`);
+      continue;
+    }
+
+    if (!headersSent) {
+      headersSent = true;
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+        'x-voice-route': encodeURIComponent(route.name),
+        'x-voice-race-reason': 'fallback',
+      });
+    }
+
+    const meta = {
+      voice_route: route.name,
+      voice_model: route.model,
+      voice_fallback: true,
+      voice_race: {
+        reason: 'fallback',
+        graceMs: RACE_GRACE_MS,
+        timeoutMs: RACE_TIMEOUT_MS,
+        gapMs: null,
+        winner: { name: route.name, model: route.model, tier: route.tier, ttftMs: null },
+        candidates: (pre?.lanes || []).map((l) => ({
+          name: l.route.name,
+          model: l.route.model,
+          tier: l.route.tier,
+          status: l.status,
+          ttftMs: l.firstTokenAt ? l.firstTokenAt - startedAt : null,
+          error: l.error || undefined,
+        })),
+        failures: failures.slice(),
+      },
+    };
+    res.write(sseData(meta));
+
+    const reader = upstream.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        res.write(value);
+      }
+    } catch {
+      /* client went away or upstream broke mid-stream */
+    }
+    if (!res.writableEnded) res.end();
+    return true;
+  }
+
+  if (!headersSent) {
+    sendJson(res, 502, { error: `所有线路都不可用：${failures.join('；')}`, failures });
+  } else if (!res.writableEnded) {
+    res.end();
+  }
+  return false;
+}
+
+/* ------------------------------------------------------------------ */
+/* 并发竞速：同时请求多条线路，按「质量优先 + 延迟阈值」选出胜者        */
+/* ------------------------------------------------------------------ */
+async function runRace(res, messages, startedAt, initialFailures) {
+  const failures = [...initialFailures];
+  const topTier = Math.min(...RACE_ROUTES.map((r) => r.tier));
+  const lanes = RACE_ROUTES.map((route) => ({
+    route,
+    status: 'pending', // pending | streaming | done | empty | error | aborted
+    content: '',
+    chunks: [],
+    firstTokenAt: 0,
+    error: null,
+    controller: null,
+  }));
+
+  let finished = false; // 已做出选择（commit 或进入兜底）
+  let committed = null;
+  let headersSent = false;
+  let graceTimer = null;
+  let raceTimer = null;
+
+  const topLanes = () => lanes.filter((l) => l.route.tier === topTier);
+  const hasContent = (l) => l.status === 'streaming' || l.status === 'done';
+  const allResolved = () => lanes.every((l) => ['done', 'empty', 'error', 'aborted'].includes(l.status));
+  const topUnavailable = () => !topLanes().some((l) => ['pending', 'streaming', 'done'].includes(l.status));
+
+  function writeHeadOnce() {
+    if (headersSent) return;
+    headersSent = true;
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+      'x-voice-route': encodeURIComponent(committed?.route.name || ''),
+      'x-voice-race-reason': committed?._reason || '',
+    });
+  }
+
+  function abortLane(lane) {
+    if (lane.status === 'pending' || lane.status === 'streaming') {
+      lane.status = 'aborted';
+      try {
+        lane.controller?.abort();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  function summary(reason, winner, gapMs) {
+    return {
+      reason,
+      graceMs: RACE_GRACE_MS,
+      timeoutMs: RACE_TIMEOUT_MS,
+      gapMs: gapMs ?? null,
+      winner: {
+        name: winner.route.name,
+        model: winner.route.model,
+        tier: winner.route.tier,
+        ttftMs: winner.firstTokenAt ? winner.firstTokenAt - startedAt : null,
+      },
+      candidates: lanes.map((l) => ({
+        name: l.route.name,
+        model: l.route.model,
+        tier: l.route.tier,
+        status: l === winner ? 'winner' : l.status,
+        ttftMs: l.firstTokenAt ? l.firstTokenAt - startedAt : null,
+        error: l.error || undefined,
+      })),
+    };
+  }
+
+  function finishStream() {
+    if (res.writableEnded) return;
+    res.write('data: [DONE]\n\n');
+    res.end();
+  }
+
+  function commit(lane, reason, gapMs) {
+    if (finished) return;
+    finished = true;
+    committed = lane;
+    lane._reason = reason;
+    clearTimeout(graceTimer);
+    clearTimeout(raceTimer);
+    lanes.forEach((other) => {
+      if (other !== lane) abortLane(other);
+    });
+
+    writeHeadOnce();
+    const race = summary(reason, lane, gapMs);
+    res.write(
+      sseData({
+        voice_route: lane.route.name,
+        voice_model: lane.route.model,
+        voice_fallback: lane.route.tier > topTier,
+        voice_race: race,
+      }),
+    );
+    for (const chunk of lane.chunks) {
+      res.write(sseData({ choices: [{ delta: { content: chunk } }] }));
+    }
+    if (lane.status === 'done') finishStream();
+  }
+
+  function pickBestAvailable() {
+    const available = lanes.filter(hasContent);
+    if (available.length === 0) return null;
+    available.sort((a, b) => a.firstTokenAt - b.firstTokenAt || a.route.tier - b.route.tier);
+    return available[0];
+  }
+
+  function startFallback() {
+    if (finished) return;
+    finished = true;
+    clearTimeout(graceTimer);
+    clearTimeout(raceTimer);
+    lanes.forEach(abortLane);
+    const raceFailures = lanes.map((l) => `${l.route.name}: ${l.error || '未返回内容'}`);
+    runSequential(res, FALLBACK_ROUTES, messages, startedAt, [...failures, ...raceFailures], { headersSent: false, lanes });
+  }
+
+  function onTopQualityArrived() {
+    // 高质量线路已出首字：若已有快模型先出字则差距在 Δ 内，否则它本身就是最快
+    const top = topLanes().find(hasContent);
+    if (!top) return;
+    const fasterLower = lanes.filter((l) => l.route.tier !== topTier && l.firstTokenAt > 0 && l.firstTokenAt < top.firstTokenAt);
+    if (fasterLower.length > 0) {
+      const gapMs = top.firstTokenAt - Math.min(...fasterLower.map((l) => l.firstTokenAt));
+      commit(top, 'quality_within_window', gapMs);
+    } else {
+      commit(top, 'quality_first', null);
+    }
+  }
+
+  function onGraceDeadline() {
+    graceTimer = null;
+    if (finished) return;
+    const top = topLanes().find(hasContent);
+    if (top) {
+      onTopQualityArrived();
+      return;
+    }
+    const best = pickBestAvailable();
+    if (best) {
+      // 高质量模型已失败/空响应 → 降级；否则是超过 Δ 仍未出首字 → 速度优先
+      commit(best, topUnavailable() ? 'quality_unavailable' : 'fast_gap_exceeded', null);
+      return;
+    }
+    if (allResolved()) startFallback();
+  }
+
+  function onLaneDelta(lane, delta) {
+    if (lane.status === 'pending') {
+      lane.status = 'streaming';
+      lane.firstTokenAt = Date.now();
+    }
+    if (!hasContent(lane)) return;
+    lane.content += delta;
+    lane.chunks.push(delta);
+
+    if (finished) {
+      if (committed === lane) res.write(sseData({ choices: [{ delta: { content: delta } }] }));
+      return;
+    }
+
+    if (lane.route.tier === topTier) {
+      onTopQualityArrived();
+      return;
+    }
+    if (!graceTimer) graceTimer = setTimeout(onGraceDeadline, RACE_GRACE_MS);
+  }
+
+  function onLaneError(lane, message) {
+    if (lane.status === 'aborted') return;
+    lane.status = 'error';
+    lane.error = message;
+    if (finished) return;
+
+    if (lane.route.tier === topTier) {
+      const best = pickBestAvailable();
+      if (best) {
+        commit(best, 'quality_unavailable', null);
+        return;
+      }
+    }
+    if (allResolved()) {
+      const best = pickBestAvailable();
+      if (best) commit(best, topUnavailable() ? 'quality_unavailable' : 'fast_only', null);
+      else startFallback();
+    }
+  }
+
+  function onLaneDone(lane) {
+    if (lane.status === 'aborted') return;
+    if (!lane.content) {
+      lane.status = 'empty';
+      lane.error = '空响应';
+    } else if (lane.status === 'pending' || lane.status === 'streaming') {
+      lane.status = 'done';
+    }
+    if (finished) {
+      if (committed === lane) finishStream();
+      return;
+    }
+    if (lane.route.tier === topTier && lane.status === 'empty') {
+      const best = pickBestAvailable();
+      if (best) {
+        commit(best, 'quality_unavailable', null);
+        return;
+      }
+    }
+    if (allResolved()) {
+      const best = pickBestAvailable();
+      if (best) commit(best, topUnavailable() ? 'quality_unavailable' : 'fast_only', null);
+      else startFallback();
+    }
+  }
+
+  async function runLane(lane) {
+    const route = lane.route;
+    const controller = new AbortController();
+    lane.controller = controller;
+    const timer = setTimeout(() => controller.abort(), ROUTE_TIMEOUT_MS);
+    try {
+      const upstream = await fetch(`${route.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: upstreamHeaders(route),
+        body: buildUpstreamBody(route, messages),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!upstream.ok || !upstream.body) {
+        const detail = await upstream.text().catch(() => '');
+        onLaneError(lane, extractErrorMessage(detail, upstream.status));
+        return;
+      }
+      const reader = upstream.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, idx).trim();
+          buffer = buffer.slice(idx + 1);
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (!data || data === '[DONE]') continue;
+          let json;
+          try {
+            json = JSON.parse(data);
+          } catch {
+            continue;
+          }
+          const choice = json.choices?.[0];
+          const delta = choice?.delta?.content ?? choice?.message?.content ?? '';
+          if (typeof delta === 'string' && delta) onLaneDelta(lane, delta);
+        }
+      }
+      onLaneDone(lane);
+    } catch (err) {
+      clearTimeout(timer);
+      if (lane.status === 'aborted') return;
+      onLaneError(lane, err?.name === 'AbortError' ? '响应超时' : err?.message || '网络错误');
+    }
+  }
+
+  raceTimer = setTimeout(() => {
+    if (finished) return;
+    startFallback();
+  }, RACE_TIMEOUT_MS);
+
+  lanes.forEach((lane) => {
+    runLane(lane);
+  });
 }
 
 async function handleChat(req, res) {
@@ -221,66 +621,19 @@ async function handleChat(req, res) {
   const history = raw
     .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
     .slice(-MAX_HISTORY)
-    .map((m) => ({ role: m.role, content: m.content.slice(0, 4000) }));
+    .map((m) => ({ role: m.role, content: m.content.slice(0, MAX_HISTORY_CHARS) }));
 
   if (!history.some((m) => m.role === 'user')) {
     return sendJson(res, 400, { error: '至少需要一条用户消息' });
   }
 
   const messages = [{ role: 'system', content: SYSTEM_PROMPT }, ...history];
-  const failures = [];
+  const startedAt = Date.now();
 
-  for (let index = 0; index < ROUTES.length; index += 1) {
-    const route = ROUTES[index];
-    let upstream;
-    try {
-      upstream = await callRoute(route, { messages });
-    } catch (err) {
-      const reason = err?.name === 'AbortError' ? '响应超时' : err?.message || '网络错误';
-      failures.push(`${route.name}: ${reason}`);
-      continue;
-    }
-
-    if (!upstream.ok || !upstream.body) {
-      const detail = await upstream.text().catch(() => '');
-      failures.push(`${route.name}: ${extractErrorMessage(detail, upstream.status)}`);
-      continue;
-    }
-
-    res.writeHead(200, {
-      'content-type': 'text/event-stream; charset=utf-8',
-      'cache-control': 'no-cache, no-transform',
-      connection: 'keep-alive',
-      'x-accel-buffering': 'no',
-      'x-voice-route': encodeURIComponent(route.name),
-    });
-    res.write(
-      `data: ${JSON.stringify({
-        voice_route: route.name,
-        voice_model: route.model,
-        voice_fallback: index > 0,
-      })}\n\n`,
-    );
-
-    const reader = upstream.body.getReader();
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        res.write(value);
-      }
-    } catch {
-      /* client went away or upstream broke mid-stream */
-    } finally {
-      res.end();
-    }
-    return;
+  if (RACE_ROUTES.length >= 2) {
+    return runRace(res, messages, startedAt, []);
   }
-
-  return sendJson(res, 502, {
-    error: `所有线路都不可用：${failures.join('；')}`,
-    failures,
-  });
+  return runSequential(res, ROUTES.slice().sort((a, b) => a.tier - b.tier || a.order - b.order), messages, startedAt, [], null);
 }
 
 async function handleStt(req, res) {
@@ -388,12 +741,24 @@ const server = http.createServer(async (req, res) => {
   const route = url.pathname;
 
   if (req.method === 'GET' && route === '/health') {
-    return sendJson(res, 200, { status: 'ok', routes: ROUTES.length, stt: Boolean(STT) });
+    return sendJson(res, 200, {
+      status: 'ok',
+      routes: ROUTES.length,
+      race: RACE_ROUTES.map((r) => r.model),
+      fallback: FALLBACK_ROUTES.map((r) => r.model),
+      stt: Boolean(STT),
+    });
   }
 
   if (req.method === 'GET' && route === '/api/config') {
     return sendJson(res, 200, {
-      routes: ROUTES.map((r) => ({ name: r.name, model: r.model, host: safeHost(r.baseUrl) })),
+      routes: ROUTES.map((r) => ({ name: r.name, model: r.model, host: safeHost(r.baseUrl), tier: r.tier, race: Boolean(r.race) })),
+      race: {
+        graceMs: RACE_GRACE_MS,
+        timeoutMs: RACE_TIMEOUT_MS,
+        lanes: RACE_ROUTES.map((r) => ({ name: r.name, model: r.model, tier: r.tier })),
+        fallbacks: FALLBACK_ROUTES.map((r) => ({ name: r.name, model: r.model, tier: r.tier })),
+      },
       sttModel: STT ? STT.model : '',
       ttsModel: TTS_MODEL,
       ttsVoice: TTS_VOICE,
@@ -421,17 +786,9 @@ const server = http.createServer(async (req, res) => {
   return sendJson(res, 404, { error: 'not found' });
 });
 
-function safeHost(value) {
-  try {
-    return new URL(value).host;
-  } catch {
-    return '';
-  }
-}
-
 server.listen(PORT, HOST, () => {
   console.log(`voice-agent listening on http://${HOST}:${PORT}`);
   console.log(
-    `routes=${ROUTES.length ? ROUTES.map((r, i) => `${i === 0 ? 'primary' : `fallback${i}`}:${r.model}`).join(',') : 'none'} stt=${STT ? STT.model : 'off'} tts=${API_KEY ? TTS_MODEL : 'off'} accessCode=${ACCESS_CODE ? 'on' : 'off'}`,
+    `race=[${RACE_ROUTES.map((r) => `T${r.tier}:${r.model}`).join(', ')}] grace=${RACE_GRACE_MS}ms timeout=${RACE_TIMEOUT_MS}ms fallback=[${FALLBACK_ROUTES.map((r) => r.model).join(', ')}] stt=${STT ? STT.model : 'off'} accessCode=${ACCESS_CODE ? 'on' : 'off'}`,
   );
 });
