@@ -13,14 +13,20 @@
 
 不写 `tier` 时按数组顺序编号；不写 `race` 时前两条自动参与竞速。最多同时竞速 `RACE_MAX`（默认 3）条。
 
-推荐配置（0 成本）：
+推荐配置（0 成本，按 2026-12-27 实测调整）：
 
-| 角色 | 线路 / 模型 | tier | race | 免费额度 |
+| 角色 | 线路 / 模型 | tier | race | 实测 / 免费额度 |
 | --- | --- | --- | --- | --- |
-| 竞速 1（高质量） | NVIDIA NIM `z-ai/glm-5.3-flash` | 1 | true | 40 RPM、约 10,000 次/天 |
-| 竞速 2（快） | 智谱 `glm-4.7-flash`（关闭思考） | 2 | true | 不限 token、并发 1 |
-| 兜底 1 | NVIDIA NIM `nvidia/nemotron-3.5-lightning-30b-a3b` | 3 | false | 与 T1 共用额度，轻量 0.3s 级 |
+| 竞速 1（高质量） | 智谱 `glm-4.7-flash`（关闭思考） | 1 | true | 不限 token、并发 1；国内直连 |
+| 竞速 2（快） | NVIDIA `nvidia/nemotron-3.5-super-vl-120b-a12b` | 2 | true | 实测响应头 463ms、首字 640ms，中文自然；40 RPM、约 10,000 次/天 |
+| 竞速 3（快） | NVIDIA `qwen/qwen4-35b-a3b` | 2 | true | 实测首字 833ms，中文好 |
+| 兜底 1 | NVIDIA `nvidia/nemotron-3.5-lightning-30b-a3b` | 3 | false | 实测首字 747ms，轻量 |
 | 兜底 2 | Groq `qwen/qwen3.8-27b` | 4 | false | 10 RPM / 100 次/天 |
+
+> **NVIDIA 实测结论（2026-12-27）**：
+> - `nvidia/nemotron-3.5-super-vl-120b-a12b`、`qwen/qwen4-35b-a3b`、`nvidia/nemotron-3.5-lightning-30b-a3b` 可用；**都必须加 `extraBody: {"chat_template_kwargs":{"enable_thinking":false}}`**，否则 200 token 全花在 `reasoning_content` 上、`content` 为空（应用会当空响应处理）。
+> - `z-ai/glm-5.3-flash` 当前不可用：流式与非流式连续多次 25–40 秒无响应头，已从默认竞速中移除；恢复后把它加回 `tier: 1, race: true` 即可恢复「GLM-5.3 优先于 GLM-4.7」。
+> - `nvidia/nemotron-3-ultra-550b-a55b` 返回 404（账号无权限）；`nvidia/nemotron-3.5-bolt-e4b`、`minimaxai/minimax-m3.1-flash`、`stepfun-ai/step-5-preview`、`moonshotai/kimi-k3.1-pro` 实测 35–40 秒无响应，均未采用。
 
 ## 二、延迟判定阈值与决策逻辑
 
@@ -97,7 +103,7 @@ voice-agent/
 ```bash
 cd voice-agent
 export ACCESS_CODE=1234
-export LLM_ROUTES='[{"name":"高质量","baseUrl":"https://integrate.api.nvidia.com/v1","apiKey":"nvapi-...","model":"z-ai/glm-5.3-flash","tier":1,"race":true},{"name":"快","baseUrl":"https://open.bigmodel.cn/api/paas/v4","apiKey":"...","model":"glm-4.7-flash","tier":2,"race":true,"extraBody":{"thinking":{"type":"disabled"}}}]'
+export LLM_ROUTES='[{"name":"高质量 · 智谱 GLM-4.7-Flash","baseUrl":"https://open.bigmodel.cn/api/paas/v4","apiKey":"...","model":"glm-4.7-flash","tier":1,"race":true,"extraBody":{"thinking":{"type":"disabled"}}},{"name":"快 · NVIDIA Nemotron 3.5 Super 120B","baseUrl":"https://integrate.api.nvidia.com/v1","apiKey":"nvapi-...","model":"nvidia/nemotron-3.5-super-vl-120b-a12b","tier":2,"race":true,"extraBody":{"chat_template_kwargs":{"enable_thinking":false}}}]'
 node server.js
 ```
 
