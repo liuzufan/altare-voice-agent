@@ -5,7 +5,7 @@
 // 云端部署：https://voice-agent.go.altare.global
 #define SERVER_URL "http://192.168.1.100:3000"
 #define ACCESS_CODE ""          // 与服务端 ACCESS_CODE 一致，留空表示未启用
-#define ROBOT_NAME "小艾"
+#define ROBOT_NAME "Stellar"
 #define RECORD_SECONDS 5        // 按住/点按后录音时长（秒）
 #define SAMPLE_RATE 16000       // INMP441 采样率，Whisper 推荐 16kHz
 
@@ -30,7 +30,7 @@
 // ============ 20 项设定同步到机器人 ============
 // 随每次 /api/robot/turn 请求一起发送给服务端，与网页设置一致
 #define ROBOT_SETTINGS_JSON \
-  "{\"persona\":\"charm\",\"tone\":\"sweet\",\"replyLength\":\"adaptive\"," \
-  "\"temperature\":0.7,\"maxTokens\":1200,\"deepMode\":\"auto\"," \
+  "{\"persona\":\"stellar\",\"tone\":\"sweet\",\"replyLength\":\"adaptive\"," \
+  "\"temperature\":0.7,\"maxTokens\":1200,\"deepMode\":\"auto\",\"webSearch\":true," \
   "\"raceGraceMs\":800,\"routeTimeoutMs\":20000,\"historyLimit\":12," \
   "\"voicePref\":\"kokoro-xiaoxiao\",\"rate\":1.15,\"pitch\":1.1}"

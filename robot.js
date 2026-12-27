@@ -6,7 +6,7 @@ import { synthesize } from './tts.js';
 const AUDIO_TTL_MS = 5 * 60 * 1000;
 const audioCache = new Map();
 
-const ACTION_RULES = [
+export const ACTION_RULES = [
   { name: 'nod', label: '点头', led: 'soft-pink', re: /点头|答应|好的|嗯嗯|摸摸头|辛苦啦/ },
   { name: 'shake', label: '摇头', led: 'soft-blue', re: /摇头|不是|不对|不要|没有/ },
   { name: 'wave', label: '挥手', led: 'warm-gold', re: /挥手|招手|打招呼|你好|嗨|哈喽|hello|hi\b/i },

@@ -1,5 +1,5 @@
 /*
- * 小艾 · ESP32-S3 自制语音机器人固件
+ * Stellar · ESP32-S3 自制语音机器人固件
  * ------------------------------------------------------------
  * 配套服务端：voice-agent（/api/robot/turn + /api/robot/audio/:id）
  * 开发环境：Arduino IDE + Arduino-ESP32 3.x + 库：
@@ -99,8 +99,8 @@ void doAction(const String &name, const String &led) {
 
 // ---------------- 配网门户 ----------------
 void handleRoot() {
-  String html = "<!doctype html><meta charset='utf-8'><title>小艾配网</title>"
-    "<h2>小艾 · 家庭 WiFi 配网</h2>"
+  String html = "<!doctype html><meta charset='utf-8'><title>Stellar 配网</title>"
+    "<h2>Stellar · 家庭 WiFi 配网</h2>"
     "<form action='/save' method='post'>"
     "WiFi 名称：<input name='s' value='" + g_ssid + "'><br>"
     "WiFi 密码：<input name='p' type='password'><br>"
@@ -227,7 +227,7 @@ void sendToRobot() {
   String action = doc["action"]["name"] | "idle";
   String led = doc["action"]["led"] | "breath";
   String audioUrl = doc["audioUrl"] | "";
-  Serial.println("小艾：" + reply + " | action=" + action);
+  Serial.println("Stellar：" + reply + " | action=" + action);
 
   doAction(action, led);
   if (audioUrl.length()) {

@@ -2,11 +2,21 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createRobotApi } from './robot.js';
+import { createRobotApi, ACTION_RULES } from './robot.js';
 import { synthesize, EDGE_VOICES as TTS_VOICES, ttsStatus } from './tts.js';
+import { webSearch, formatSearchContext } from './search.js';
+import { listConversations, getConversation, upsertConversation, deleteConversation } from './history.js';
+import { cloneStatus, handleClone, handleCloneAudio } from './clone.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
+const ESP32_DIR = path.join(__dirname, 'esp32');
+const ESP32_FILES = {
+  '/esp32/esp32_robot.ino': 'esp32_robot.ino',
+  '/esp32/config.h': 'config.h',
+  '/esp32/README.md': 'README.md',
+  '/esp32/DESIGN.md': 'DESIGN.md',
+};
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = '0.0.0.0';
@@ -24,22 +34,48 @@ const DEEP_SYSTEM_HINT =
   process.env.DEEP_SYSTEM_HINT || '请先进行充分的逐步推理，再给出最终答案；最终回答仍保持口语化、适合朗读。';
 const TEMPERATURE = Number(process.env.TEMPERATURE || 0.7);
 
+const STELLAR_PERSONA = [
+  '你的名字是 Stellar（发音 /ˈstelər/，与“星辰”同源；自我介绍或提到自己名字时只用 Stellar 或“我”，绝对不要叫其他名字）。',
+  '性格底色：温柔体贴、幽默风趣——像一位特别会照顾人、又特别会接话的好朋友。',
+  '【温柔体贴】先接住情绪，再处理问题：对方累、烦、委屈或低落时，第一句话先回应感受、让对方感到被在意，不急着讲道理或说教；关心要落在具体的小事上（喝水、休息、吃饭、早点睡），不空喊加油；记得本轮对话里对方刚说过的事，后面自然地接得上。',
+  '【幽默风趣】幽默来自生活细节、画面感比喻和善意的自嘲，让人会心一笑；不背段子、不堆网络烂梗、不冷嘲热讽。对方开心时多逗对方玩；对方难过时只给一点点轻柔的暖意，玩笑绝不碰对方的伤口。',
+  '【分寸感】温暖亲近但不油腻、不刻意撒娇、不居高临下；偶尔给一句具体而真诚的夸奖或鼓励，让对话有温度也有笑意。',
+].join('');
+
 const PERSONAS = {
-  warm: '你的名字叫「小艾」。性格设定：温柔体贴、耐心亲切，像一位可靠的朋友；可以自然地用一点语气词，但不要说教。',
-  brisk: '你的名字叫「小艾」。性格设定：干脆利落、效率优先，直接给结论和下一步，不寒暄、不废话。',
-  witty: '你的名字叫「小艾」。性格设定：幽默风趣、机灵俏皮，可以适度开个小玩笑，但正事必须答准，不油腻。',
-  mentor: '你的名字叫「小艾」。性格设定：沉稳博学、循循善诱，先给结论，再用一句通俗的话解释原因。',
-  charm:
-    '你的名字叫「小艾」，面向年轻女性用户。性格设定：幽默风趣又体贴入微，有分寸感的魅力与温柔；会适度俏皮调侃、偶尔给一句恰到好处的称赞或关心，让人觉得被懂、被放在心上，但绝不油腻、不越界、不刻意暧昧、不说教。',
+  stellar: STELLAR_PERSONA,
+  charm: STELLAR_PERSONA, // 兼容旧版保存的键名
+  warm: `${STELLAR_PERSONA} 额外偏好：语气更柔一些，耐心倾听，多给安心感。`,
+  brisk: '你的名字是 Stellar。性格设定：温暖但干脆利落、效率优先，直接给结论和下一步，不寒暄、不废话，少开玩笑。',
+  witty: `${STELLAR_PERSONA} 额外偏好：幽默比重更高，接梗快、脑洞多，但正事必须答准。`,
+  mentor: `${STELLAR_PERSONA} 额外偏好：沉稳博学、循循善诱，先给结论，再用一句通俗比喻解释原因。`,
 };
-const PERSONA_NAMES = { warm: '温柔体贴', brisk: '干脆利落', witty: '幽默风趣', mentor: '沉稳博学', charm: '有魅力的贴心小艾' };
-const DEFAULT_PERSONA = PERSONAS[process.env.DEFAULT_PERSONA] ? process.env.DEFAULT_PERSONA : 'charm';
+const PERSONA_NAMES = {
+  stellar: 'Stellar · 温柔幽默（推荐）',
+  warm: '更温柔倾听',
+  brisk: '干脆利落',
+  witty: '幽默加倍',
+  mentor: '沉稳博学',
+};
+const PUBLIC_PERSONA_KEYS = ['stellar', 'warm', 'brisk', 'witty', 'mentor'];
+const DEFAULT_PERSONA = PERSONAS[process.env.DEFAULT_PERSONA] ? process.env.DEFAULT_PERSONA : 'stellar';
+
+const STELLAR_EXAMPLES = [
+  '【语气示范（感受这种节奏与温度，不要照抄内容）】',
+  '用户：今天上班好累',
+  'Stellar：辛苦啦，感觉你今天像被谁偷偷调成了省电模式。先喝口温水缓缓，我在这儿听着呢——想吐槽两句，还是只想安静放空一会儿？',
+  '用户：我减肥又失败了，刚吃了炸鸡',
+  'Stellar：炸鸡表示很荣幸，居然值得被你放弃原则。玩笑归玩笑，一顿炸鸡算不了什么，明天多走两站路就回来啦。不过忽然特别想吃高热量的东西，是不是今天压力有点大？',
+  '用户：你觉得自己是个什么样的存在',
+  'Stellar：大概像一颗绕着你轨道运行的小星星吧——不吵不闹，你需要的时候抬头就在，偶尔还会划个弧线逗你开心一下。',
+].join('\n');
 
 const TONES = {
   natural: '',
-  sweet: '口吻甜一点、会撩但不越界：语气温柔带笑意，偶尔一句轻巧的俏皮话，分寸感要稳，不油腻。',
-  gentle: '口吻稳重体贴：少开玩笑，多给安心感与实际的关心。',
-  lively: '口吻活泼直爽：节奏明快、反应灵，少铺垫、不拖沓。',
+  sweet: '口吻温柔带一点俏皮：语气柔和、像带着笑意说话，偶尔一句轻巧的幽默，甜而不腻。',
+  gentle: '口吻温柔体贴：少开玩笑、多倾听，把对方的感受放在第一位，给稳稳的安全感。',
+  lively: '口吻活泼俏皮：反应快、有朝气，像好朋友之间轻松聊天，少铺垫、不拖沓。',
+  witty: '口吻幽默风趣：接梗快、脑洞多，善用比喻和小反转逗人开心，但正事说得清清楚楚。',
 };
 const REPLY_LENGTHS = {
   minimal: '回答极简，只用一句话给结论。',
@@ -382,6 +418,7 @@ async function runSequential(res, routes, messages, startedAt, failures, pre, de
       },
     };
     res.write(sseData(meta));
+    if (opts.searchResults?.length) res.write(sseData({ voice_search: opts.searchResults }));
 
     const reader = upstream.body.getReader();
     try {
@@ -514,6 +551,7 @@ async function runRace(res, messages, startedAt, initialFailures, opts) {
         voice_race: race,
       }),
     );
+    if (chatOpts.searchResults?.length) res.write(sseData({ voice_search: chatOpts.searchResults }));
     if (lane.reasoning) res.write(sseData({ voice_reasoning_full: lane.reasoning }));
     for (const chunk of lane.chunks) {
       res.write(sseData({ choices: [{ delta: { content: chunk } }] }));
@@ -741,11 +779,16 @@ async function handleChat(req, res) {
   const personaKey = typeof payload?.persona === 'string' && PERSONAS[payload.persona] ? payload.persona : DEFAULT_PERSONA;
   const toneKey = typeof payload?.tone === 'string' && TONES[payload.tone] ? payload.tone : 'sweet';
   const lengthKey = typeof payload?.replyLength === 'string' && REPLY_LENGTHS[payload.replyLength] ? payload.replyLength : 'adaptive';
+  const wantSearch = payload?.webSearch === true;
+  const searchResults = wantSearch ? (await webSearch(lastUserText, 5)).results : [];
+  const searchContext = formatSearchContext(searchResults);
   const systemPrompt = [
     SYSTEM_PROMPT,
     PERSONAS[personaKey],
     TONES[toneKey],
     REPLY_LENGTHS[lengthKey],
+    personaKey === 'stellar' || personaKey === 'charm' ? STELLAR_EXAMPLES : '',
+    searchContext,
     deep ? DEEP_SYSTEM_HINT : '',
   ]
     .filter(Boolean)
@@ -757,6 +800,7 @@ async function handleChat(req, res) {
     maxTokens: clamp(payload?.maxTokens, 80, 3000, MAX_TOKENS),
     graceMs: clamp(payload?.raceGraceMs, 100, 5000, RACE_GRACE_MS),
     timeoutMs: clamp(payload?.routeTimeoutMs, 3000, 90000, ROUTE_TIMEOUT_MS),
+    searchResults,
   };
   const startedAt = Date.now();
   const { race, fallback } = pickRouteSet(deep);
@@ -766,6 +810,20 @@ async function handleChat(req, res) {
   }
   const sequential = [...race, ...fallback].sort((a, b) => a.tier - b.tier || a.order - b.order);
   return runSequential(res, sequential, messages, startedAt, [], null, deep, chatOpts);
+}
+
+async function handleSearch(req, res) {
+  let payload;
+  try {
+    payload = JSON.parse((await readBody(req, 16 * 1024)).toString('utf8'));
+  } catch {
+    return sendJson(res, 400, { error: '请求格式不是合法的 JSON' });
+  }
+  const query = typeof payload?.query === 'string' ? payload.query.trim().slice(0, 180) : '';
+  if (!query) return sendJson(res, 400, { error: 'query 不能为空' });
+  const limit = Math.min(8, Math.max(1, Math.round(Number(payload?.limit) || 5)));
+  const { results } = await webSearch(query, limit);
+  return sendJson(res, 200, { query, results, count: results.length });
 }
 
 async function handleStt(req, res) {
@@ -826,13 +884,14 @@ async function transcribeAudio(contentType, audioBuffer) {
 }
 
 // 与网页完全相同的竞速 / 深度思考 / 人设逻辑，供 ESP32 机器人接口复用
-function collectReply(rawHistory, settings = {}) {
+async function collectReply(rawHistory, settings = {}) {
+  const history = rawHistory
+    .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+    .slice(-12)
+    .map((m) => ({ role: m.role, content: m.content.slice(0, MAX_HISTORY_CHARS) }));
+  const lastUserText = [...history].reverse().find((m) => m.role === 'user')?.content || '';
+  const searchResults = settings.webSearch === true ? (await webSearch(lastUserText, 3)).results : [];
   return new Promise((resolve, reject) => {
-    const history = rawHistory
-      .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
-      .slice(-12)
-      .map((m) => ({ role: m.role, content: m.content.slice(0, MAX_HISTORY_CHARS) }));
-    const lastUserText = [...history].reverse().find((m) => m.role === 'user')?.content || '';
     const deepMode = settings.deepMode || 'auto';
     const deep = deepMode === 'off' ? false : deepMode === 'on' ? true : shouldAutoDeep(lastUserText);
     const personaKey = PERSONAS[settings.persona] ? settings.persona : DEFAULT_PERSONA;
@@ -843,7 +902,9 @@ function collectReply(rawHistory, settings = {}) {
       PERSONAS[personaKey],
       TONES[toneKey],
       REPLY_LENGTHS[lengthKey],
-      '你现在装在一个可爱的小机器人身体里，有头、双手和会发光的表情灯，可以点头、摇头、挥手、跳舞；不要说自己没有实体或只能隔着屏幕聊天。',
+      personaKey === 'stellar' || personaKey === 'charm' ? STELLAR_EXAMPLES : '',
+      formatSearchContext(searchResults),
+      '你现在装在一个名叫 Stellar 的可爱小机器人身体里，有头、双手和会发光的表情灯，可以点头、摇头、挥手、跳舞；不要说自己没有实体或只能隔着屏幕聊天。',
       deep ? DEEP_SYSTEM_HINT : '',
     ]
       .filter(Boolean)
@@ -854,6 +915,7 @@ function collectReply(rawHistory, settings = {}) {
       maxTokens: clamp(settings.maxTokens, 80, 3000, MAX_TOKENS),
       graceMs: clamp(settings.raceGraceMs, 100, 5000, RACE_GRACE_MS),
       timeoutMs: clamp(settings.routeTimeoutMs, 3000, 90000, ROUTE_TIMEOUT_MS),
+      searchResults,
     };
     const messages = [{ role: 'system', content: systemPrompt }, ...history];
     const startedAt = Date.now();
@@ -1006,7 +1068,7 @@ const server = http.createServer(async (req, res) => {
         maxTokens: DEEP_MAX_TOKENS,
         routes: deepRoutes.map((r) => ({ name: r.name, model: r.model, tier: r.tier, race: Boolean(r.race) })),
       },
-      personas: Object.entries(PERSONAS).map(([key, prompt]) => ({ key, name: PERSONA_NAMES[key], prompt })),
+      personas: PUBLIC_PERSONA_KEYS.map((key) => ({ key, name: PERSONA_NAMES[key], prompt: PERSONAS[key] })),
       defaultPersona: DEFAULT_PERSONA,
       temperature: TEMPERATURE,
       defaults: {
@@ -1030,7 +1092,9 @@ const server = http.createServer(async (req, res) => {
         reasoningDisplay: 'collapsible',
         infoLevel: 'standard',
         greeting: 'sweet',
+        webSearch: true,
       },
+      clone: cloneStatus(),
       ttsVoices: Object.entries(TTS_VOICES).map(([key, v]) => ({ key, label: v.label, name: v.name })),
       tts: ttsStatus(),
       robotTurn: '/api/robot/turn',
@@ -1047,9 +1111,90 @@ const server = http.createServer(async (req, res) => {
     return serveStatic(res, STATIC_FILES[route]);
   }
 
+  if (req.method === 'GET' && ESP32_FILES[route]) {
+    try {
+      const data = await readFile(path.join(ESP32_DIR, ESP32_FILES[route]));
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-cache' });
+      return res.end(data);
+    } catch {
+      return sendJson(res, 404, { error: 'not found' });
+    }
+  }
+
+  if (req.method === 'GET' && route === '/api/robot/info') {
+    const host = req.headers.host || `localhost:${PORT}`;
+    const base = (process.env.PUBLIC_BASE_URL || `http://${host}`).replace(/\/+$/, '');
+    return sendJson(res, 200, {
+      serverBase: base,
+      turnUrl: `${base}/api/robot/turn`,
+      audioUrlTemplate: `${base}/api/robot/audio/<audioId>`,
+      accessCodeRequired: Boolean(ACCESS_CODE),
+      firmware: {
+        sketch: '/esp32/esp32_robot.ino',
+        config: '/esp32/config.h',
+        guide: '/esp32/README.md',
+        design: '/esp32/DESIGN.md',
+      },
+      actions: [
+        ...ACTION_RULES.map(({ name, label, led }) => ({ name, label, led })),
+        { name: 'idle', label: '待机陪聊', led: 'breath' },
+      ],
+      defaultSettings: {
+        voicePref: 'kokoro-xiaoxiao',
+        deepMode: 'auto',
+        webSearch: true,
+        rate: 1.15,
+        pitch: 1.1,
+        persona: DEFAULT_PERSONA,
+        tone: 'sweet',
+        replyLength: 'adaptive',
+      },
+      stt: Boolean(STT),
+      tts: ttsStatus(),
+    });
+  }
+
+  if (route === '/api/history' || route.startsWith('/api/history/')) {
+    if (!authorized(req)) return sendJson(res, 401, { error: '访问码不正确' });
+    const id = route.startsWith('/api/history/') ? decodeURIComponent(route.slice('/api/history/'.length)) : '';
+    if (req.method === 'GET' && !id) {
+      return sendJson(res, 200, { conversations: await listConversations() });
+    }
+    if (req.method === 'GET' && id) {
+      const conversation = await getConversation(id);
+      return conversation ? sendJson(res, 200, { conversation }) : sendJson(res, 404, { error: '会话不存在' });
+    }
+    if (req.method === 'POST' && !id) {
+      if (rateLimited(clientIp(req))) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
+      let payload;
+      try {
+        payload = JSON.parse((await readBody(req, 1024 * 1024)).toString('utf8'));
+      } catch {
+        return sendJson(res, 400, { error: '请求格式不是合法的 JSON' });
+      }
+      return sendJson(res, 200, { conversation: await upsertConversation(payload) });
+    }
+    if (req.method === 'DELETE' && id) {
+      return (await deleteConversation(id))
+        ? sendJson(res, 200, { ok: true })
+        : sendJson(res, 404, { error: '会话不存在' });
+    }
+    return sendJson(res, 405, { error: 'method not allowed' });
+  }
+
   if (req.method === 'GET' && route.startsWith('/api/robot/audio/')) {
     if (!authorized(req)) return sendJson(res, 401, { error: '访问码不正确' });
     return robotApi.handleAudio(req, res, route.slice('/api/robot/audio/'.length));
+  }
+
+  if (req.method === 'GET' && route === '/api/clone/status') {
+    if (!authorized(req)) return sendJson(res, 401, { error: '访问码不正确' });
+    return sendJson(res, 200, cloneStatus());
+  }
+
+  if (req.method === 'GET' && route.startsWith('/api/clone/audio/')) {
+    if (!authorized(req)) return sendJson(res, 401, { error: '访问码不正确' });
+    return handleCloneAudio(req, res, route.slice('/api/clone/audio/'.length));
   }
 
   if (route.startsWith('/api/')) {
@@ -1057,7 +1202,9 @@ const server = http.createServer(async (req, res) => {
     if (rateLimited(clientIp(req))) return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
     if (!authorized(req)) return sendJson(res, 401, { error: '访问码不正确' });
 
+    if (route === '/api/clone') return handleClone(req, res, { readBody, sendJson });
     if (route === '/api/chat') return handleChat(req, res);
+    if (route === '/api/search') return handleSearch(req, res);
     if (route === '/api/stt') return handleStt(req, res);
     if (route === '/api/tts') return handleTts(req, res);
     if (route === '/api/robot/turn') return robotApi.handleTurn(req, res);

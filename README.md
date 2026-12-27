@@ -1,6 +1,6 @@
 # 语音助手（Altare 语音对话智能体 · 并发竞速 0 成本版）
 
-一个可直接部署在 Altare App Hosting 上的 AI 语音对话智能体：点一下麦克风说话，多个模型**同时生成候选回答**，按「质量优先 + 延迟阈值」选出胜者流式返回，并**逐句朗读**（首句生成完即开始播报，参考小智开源方案的流式思路）。零运行时依赖（只用 Node.js 内置模块），适合 4 GB 内存的免费档。
+一个可直接部署在 Altare App Hosting 上的 AI 语音对话智能体：点一下麦克风说话，多个模型**同时生成候选回答**，按「质量优先 + 延迟阈值」选出胜者流式返回，并**逐句朗读**（首句生成完即开始播报，参考小智开源方案的流式思路）。零运行时依赖（只用 Node.js 内置模块），适合 4 GB 内存档位。
 
 ## 一、模型优先级规则（tier）
 
@@ -15,7 +15,7 @@
 
 推荐配置（0 成本，按 2026-12-27 实测调整）：
 
-| 角色 | 线路 / 模型 | tier | race | 实测 / 免费额度 |
+| 角色 | 线路 / 模型 | tier | race | 实测 / 额度 |
 | --- | --- | --- | --- | --- |
 | 竞速 1（高质量） | 智谱 `glm-4.7-flash`（关闭思考） | 1 | true | 不限 token、并发 1；国内直连 |
 | 竞速 2（快） | NVIDIA `nvidia/nemotron-3.5-super-vl-120b-a12b` | 2 | true | 实测响应头 463ms、首字 640ms，中文自然；40 RPM、约 10,000 次/天 |
@@ -86,7 +86,7 @@
 
 | # | 指标 | 推荐默认 | 可调范围 / 选项 |
 | --- | --- | --- | --- |
-| 1 | 性格预设 | `charm` 有魅力的贴心小艾（面向女生，幽默体贴、甜而不腻） | charm / warm / brisk / witty / mentor |
+| 1 | 性格预设 | `stellar` Stellar（温柔体贴 + 幽默风趣） | stellar / warm / brisk / witty / mentor |
 | 2 | 语速 | 1.15 | 0.70–1.40 |
 | 3 | 音调 | 1.10 | 0.80–1.25 |
 | 4 | 音色 | `kokoro-xiaoxiao` 开源女声晓晓 | Kokoro 女声（晓晓/晓伊/晓妮）或男声（云希/云扬）· 浏览器系统音色 · 顶部一键女声/男声切换 |
@@ -98,7 +98,7 @@
 | 10 | 推理过程展示 | 可折叠卡片 | 可折叠 / 不显示 / 只显示耗时 / 默认展开 |
 | 11 | 竞速质量窗口 Δ | 800 ms | 150–1500 ms |
 | 12 | 线路超时 | 20 s | 5–45 s |
-| 13 | 语音识别方式 | 浏览器免费优先（两种都保留可手动切） | browser / server |
+| 13 | 语音识别方式 | 浏览器优先（两种都保留可手动切） | browser / server |
 | 14 | 默认语言 | 固定中文 `zh-CN` | zh-CN / en-US |
 | 15 | 朗读触发 | 逐句边生成边读 | 逐句 / 全文读 / 不自动读 / 仅深度思考全文读 |
 | 16 | 允许打断朗读 | 开 | 开 / 关 |
@@ -132,15 +132,15 @@
 | `ROUTE_TIMEOUT_MS` / `MAX_TOKENS` | 否 | 默认 20000 / 1200 |
 | `DEEP_MAX_TOKENS` / `DEEP_SYSTEM_HINT` | 否 | 深度思考模式最大 token（默认 1200）与附加系统提示 |
 | `TEMPERATURE` | 否 | 采样温度，默认 0.7 |
-| `DEFAULT_PERSONA` | 否 | 默认性格：`charm` 有魅力的贴心小艾 / `warm` 温柔体贴 / `brisk` 干脆利落 / `witty` 幽默风趣 / `mentor` 沉稳博学，默认 `charm` |
+| `DEFAULT_PERSONA` | 否 | 默认性格：`stellar` Stellar（温柔体贴 + 幽默风趣） / `warm` / `brisk` / `witty` / `mentor`，默认 `stellar` |
 | `STT_BASE_URL` / `STT_API_KEY` / `STT_MODEL` | 否 | 云端语音识别（如 Groq Whisper），不填用浏览器识别 |
 | `ALTARE_API_KEY` | 否 | 仅用于 Aura 英文朗读 `/api/tts` |
 | `SYSTEM_PROMPT` | 否 | 自定义人设与说话风格 |
 
 ## 七、自然音色与 ESP32 小机器人
 
-- **免费开源 AI 语音（Kokoro-82M，Apache 2.0）**：`/api/tts` 默认本地离线运行 Kokoro-82M ONNX 模型，CPU 约 1 秒出一句，24kHz 自然中文；提供 3 款女声（晓晓/晓伊/晓妮）+ 2 款男声（云希/云扬），网页顶部「女声/男声」一键切换，也可在「④ 音色」细选并试听。首次运行需 `pip install kokoro-onnx soundfile "misaki[zh]"` 并把模型放到 `models/`（见 `tools/setup-kokoro.mjs`）；模型缺失时自动回退在线中文 TTS。
-- **声音克隆（离线试听，F5-TTS 开源 MIT）**：提供 15–30 秒干净人声 + 对应原文，运行 `python clone_voice.py --ref 录音.wav --ref-text "录音原文" --text "要念的话" --out cloned.wav` 即可零样本克隆本人声音；CPU 每句约 20–40 秒，适合离线生成，实时对话仍需 GPU。模型下载见 `tools/setup-f5tts.mjs`（约 2.6GB）。
+- **开源 AI 语音（Kokoro-82M，Apache 2.0）**：`/api/tts` 默认本地离线运行 Kokoro-82M ONNX 模型，CPU 约 1 秒出一句，24kHz 自然中文；提供 3 款女声（晓晓/晓伊/晓妮）+ 2 款男声（云希/云扬），网页顶部「女声/男声」一键切换，也可在「④ 音色」细选并试听。首次运行需 `pip install kokoro-onnx soundfile "misaki[zh]"` 并把模型放到 `models/`（见 `tools/setup-kokoro.mjs`）；模型缺失时自动回退在线中文 TTS。
+- **声音克隆（离线试听，F5-TTS 开源 MIT）**：网页「设置 → 声音克隆」可直接录音或上传 10–30 秒人声，填原文后生成试听（内置推荐朗读稿一键填入）；服务端使用 `clone_worker.py` 常驻进程只加载一次模型，Vocos 声码器共约 1.4GB（`node ../tools/setup-f5tts.mjs` 一键下载）。CPU 推理每句约 1–4 分钟，适合离线生成，实时对话仍用 Kokoro。也可命令行：`python clone_voice.py --ref 录音.wav --ref-text "录音原文" --text "要念的话" --out cloned.wav`。
 - **ESP32 机器人接口**：`POST /api/robot/turn` 一次完成「录音转写 → 竞速对话 → 动作指令 → 语音合成」，返回 `{text, reply, action, audioUrl, ttsEngine, route}`；`GET /api/robot/audio/:id` 返回 MP3（5 分钟有效）。支持 `multipart/form-data` 音频或 `application/json` 的 `text` 字段，可带 `settings` 覆盖 20 项设定。访问码也支持 `?code=` 查询参数，方便 ESP32 播放库直接拉流。
 - 完整采购清单、接线表、固件与烧录步骤见 `esp32/README.md`。
 
@@ -148,18 +148,26 @@
 
 ```
 voice-agent/
-├── server.js          # 静态页面 + 并发竞速 /api/chat + /api/stt + /api/tts + /api/robot + /health
+├── server.js          # 静态页面 + 并发竞速 /api/chat + /api/search + /api/history + /api/robot + /health
 ├── robot.js           # ESP32 机器人回合接口与动作指令识别
-├── tts.js             # Edge 神经音色合成 + 百度回退
-├── public/            # 前端（index.html / app.js / styles.css / favicon.svg）
+├── tts.js             # Kokoro-82M 本地语音合成 + 在线回退
+├── tts_worker.py      # Kokoro 常驻合成进程
+├── search.js          # 联网检索与上下文格式化
+├── history.js         # 历史对话持久化（data/history.json）
+├── clone_voice.py     # F5-TTS 离线声音克隆
+├── public/            # 声境交互页面（index.html / app.js / styles.css / favicon.svg）
 ├── esp32/             # ESP32-S3 固件（esp32_robot.ino / config.h / README.md）
 ├── package.json / Procfile / .env.example / README.md
 ```
 
 - `GET /health` → `{"status":"ok","routes":4,"race":[...],"fallback":[...],"stt":false}`
-- `GET /api/config` → 线路、tier、竞速阈值、20 项默认、自然音色列表、STT/TTS 可用性
-- `POST /api/chat` → SSE：先发 `voice_route/voice_race` 元数据，再发统一格式的 `choices[0].delta.content`，最后 `[DONE]`
-- `POST /api/tts` → MP3，`{text, voice, rate, pitch}`
+- `GET /api/config` → 线路、tier、竞速阈值、21 项默认、自然音色列表、STT/TTS 可用性
+- `POST /api/chat` → SSE：先发 `voice_route/voice_race`、`voice_search` 元数据，再发统一格式的 `choices[0].delta.content`，最后 `[DONE]`；传 `webSearch: true` 可注入联网结果
+- `POST /api/search` → `{query, limit}` 返回联网检索结果
+- `GET/POST /api/history`、`GET/DELETE /api/history/:id` → 历史对话列表、保存、读取、删除
+- `GET /api/robot/info` → ESP32 配对地址、动作清单、固件下载入口
+- `GET /esp32/esp32_robot.ino` / `config.h` / `README.md` → 固件与文档直接下载
+- `POST /api/tts` → WAV/MP3，`{text, voice, rate, pitch}`
 - `POST /api/robot/turn` / `GET /api/robot/audio/:id` → ESP32 一站式对话与音频
 - 每个 IP 每分钟最多 60 次 API 请求
 

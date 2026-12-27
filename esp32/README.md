@@ -1,4 +1,4 @@
-# 小艾 · ESP32-S3 自制语音机器人
+# Stellar · ESP32-S3 自制语音机器人
 
 把这套语音助手（含 20 项个性化设置、深度思考、多线路竞速、自然 neural 音色）装进一台会点头摇头、挥手、发光表情的小机器人。
 
@@ -58,7 +58,7 @@
 
 ```
 按按键 → INMP441 录 5 秒 16kHz PCM → 封装 WAV 上传 POST /api/robot/turn
-       → 服务端 Whisper 识别 → 与网页同一套竞速 / 深度思考 / 小艾人设生成回复
+       → 服务端 Whisper 识别 → 与网页同一套竞速 / 深度思考 / Stellar 人设生成回复
        → 解析动作指令（点头/摇头/挥手/开心/跳舞/前进…）→ 舵机 + WS2812B 执行
        → Kokoro-82M 开源音色合成 WAV/MP3 → GET /api/robot/audio/:id 流式播放
 ```
@@ -67,11 +67,11 @@
 
 ## 六、与网页 20 项设置保持一致
 
-`config.h` 里的 `ROBOT_SETTINGS_JSON` 会随每次请求发给服务端，包含性格、口吻、长度、温度、竞速窗口、音色等；网页里改了偏好后，把对应字段同步到这里即可。语音默认用 **免费开源 Kokoro-82M 女声晓晓**（`kokoro-xiaoxiao`），可换成 `kokoro-xiaoyi`（活泼女声）、`kokoro-xiaoni`（轻柔女声）、`kokoro-yunxi` / `kokoro-yunyang`（男声）。机器人返回的是 WAV/MP3，ESP32-audioI2S 都能直接播放。
+`config.h` 里的 `ROBOT_SETTINGS_JSON` 会随每次请求发给服务端，包含性格、口吻、长度、温度、竞速窗口、音色等；网页里改了偏好后，把对应字段同步到这里即可。语音默认用 **开源 Kokoro-82M 女声晓晓**（`kokoro-xiaoxiao`），可换成 `kokoro-xiaoyi`（活泼女声）、`kokoro-xiaoni`（轻柔女声）、`kokoro-yunxi` / `kokoro-yunyang`（男声）。机器人返回的是 WAV/MP3，ESP32-audioI2S 都能直接播放。
 
 ## 七、常见问题
 
-- **HTTP 502 / 语音识别失败**：本机需配置 `STT_API_KEY`（Groq Whisper）或 `ALTARE_API_KEY`；本机直连 Groq 可能被 Cloudflare 拦截，部署到 Altare 海外服务器后正常。临时调试可 POST JSON `{"text":"小艾挥个手"}` 绕过识别。
+- **HTTP 502 / 语音识别失败**：本机需配置 `STT_API_KEY`（Groq Whisper）或 `ALTARE_API_KEY`；本机直连 Groq 可能被 Cloudflare 拦截，部署到 Altare 海外服务器后正常。临时调试可 POST JSON `{"text":"Stellar 挥个手"}` 绕过识别。
 - **声音机械**：确认 `/api/tts` 返回 `kokoro-82m` 引擎；若退回 `fallback-online`，说明服务端没下载 Kokoro 模型或没装依赖，运行 `node ../tools/setup-kokoro.mjs` 和 `pip install kokoro-onnx soundfile "misaki[zh]"`。
 - **播放没声音**：检查 MAX98357A 的 SD 脚是否接 3.3V、音量 `audio.setVolume(18)`、喇叭是否 4Ω。
 - **舵机抖动/ESP32 重启**：5V 电源功率不足或没共地，换 5V 2A 独立供电。
@@ -82,7 +82,7 @@
 ```bash
 curl -X POST http://127.0.0.1:3000/api/robot/turn \
   -H "content-type: application/json" \
-  -d '{"text":"小艾，跟我挥个手吧","settings":{"voicePref":"neural-xiaoxiao"}}'
+  -d '{"text":"Stellar，跟我挥个手吧","settings":{"voicePref":"kokoro-xiaoxiao"}}'
 ```
 
 返回 JSON 中包含 `reply`、`action.name=wave`、`audioUrl`，再 GET `audioUrl` 即可听到自然音色回复。

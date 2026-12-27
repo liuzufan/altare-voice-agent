@@ -1,5 +1,6 @@
 node_modules/
 models/
+data/
 *.wav
 *.mp3
 .env

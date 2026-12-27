@@ -1,279 +1,288 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="color-scheme" content="light dark" />
-  <title>语音助手 · Altare</title>
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/styles.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#070912">
+  <title>Stellar · 星轨</title>
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <div class="app">
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-dot" aria-hidden="true"></span>
-        <h1>语音助手</h1>
-      </div>
-      <span class="badge" id="modelBadge">加载中…</span>
-    </header>
+  <!-- 星场背景与光标星尘 -->
+  <canvas id="starfield" aria-hidden="true"></canvas>
+  <div class="nebula n1" aria-hidden="true"></div>
+  <div class="nebula n2" aria-hidden="true"></div>
+  <div class="nebula n3" aria-hidden="true"></div>
+  <div class="cursor-dot" id="cursorDot" aria-hidden="true"></div>
+  <div class="cursor-ring" id="cursorRing" aria-hidden="true"></div>
 
-    <main class="stage">
-      <div class="orb-wrap">
-        <span class="orb-halo" id="orbHalo" aria-hidden="true"></span>
-        <button class="orb" id="orb" type="button" aria-label="开始说话" title="点击说话 / 停止">
-          <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="9" y="3" width="6" height="11" rx="3" />
-            <path d="M5 11a7 7 0 0 0 14 0" />
-            <path d="M12 18v3" />
-            <path d="M8.5 21h7" />
-          </svg>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand magnetic" href="/" aria-label="Stellar 首页">
+        <span class="seal">S</span>
+        <span class="brand-copy">
+          <span class="brand-name">Stellar</span>
+          <span class="brand-sub" id="routeBadge">正在连接星轨…</span>
+        </span>
+      </a>
+
+      <div class="top-actions">
+        <button class="mini-beacon" id="miniOrb" aria-label="语音对话" title="语音对话"><span></span></button>
+        <button class="icon-btn magnetic" id="historyBtn" title="历史对话" aria-label="历史对话">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2" stroke-linecap="round"/></svg>
+        </button>
+        <button class="icon-btn magnetic" id="searchBtn" title="联网检索" aria-label="联网检索">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10.8" cy="10.8" r="6.3"/><path d="m15.5 15.5 4.2 4.2" stroke-linecap="round"/></svg>
+        </button>
+        <button class="voice-pill magnetic" id="genderToggle" title="切换女声 / 男声">女声</button>
+        <button class="icon-btn magnetic" id="settingsBtn" title="设置" aria-label="设置">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="3.1"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.03-1.56 1.7 1.7 0 0 0-1.88.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.97a1.7 1.7 0 0 0-.34-1.88l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 8.97 4.6 1.7 1.7 0 0 0 10 3.04V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.88-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.88 1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03Z"/></svg>
         </button>
       </div>
-      <p class="status" id="status" role="status" aria-live="polite">点击麦克风开始说话</p>
+    </header>
 
-      <div class="controls">
-        <label class="field">
-          <span>语音模式</span>
-          <select id="mode">
-            <option value="browser">浏览器语音（免费）</option>
-            <option value="server">云端语音识别（Whisper）</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>语言</span>
-          <select id="lang">
-            <option value="zh-CN">中文</option>
-            <option value="en-US">English</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>性格</span>
-          <select id="persona">
-            <option value="charm">有魅力的贴心小艾</option>
-            <option value="warm">温柔体贴</option>
-            <option value="brisk">干脆利落</option>
-            <option value="witty">幽默风趣</option>
-            <option value="mentor">沉稳博学</option>
-          </select>
-        </label>
-        <label class="switch" title="勾选＝始终深度思考；不勾选＝自动识别复杂问题（可在高级设置里彻底关闭）">
-          <input type="checkbox" id="deepThink" />
-          <span class="track" aria-hidden="true"></span>
-          <span class="switch-text">深度思考</span>
-        </label>
-        <button class="ghost" id="genderToggle" type="button" title="一键切换女声 / 男声（Kokoro 开源音色）">女声</button>
-        <button class="ghost" id="clear" type="button">清空对话</button>
+    <main class="stage" id="stage" data-view="home">
+      <section class="hero" id="hero">
+        <div class="hero-eyebrow">VOICE COMPANION · 星 轨</div>
+        <h1 class="hero-title" id="heroTitle">温柔，<em>也有点意思</em></h1>
+        <p class="hero-desc">我是 Stellar。会接住你的每一种情绪，也会在恰好的时刻逗你一笑。<br>点点星光，把今天讲给我听。</p>
+        <div class="hero-traits"><span>温柔体贴</span><i></i><span>幽默风趣</span><i></i><span>联网查证</span><i></i><span>声入实体</span></div>
+      </section>
+
+      <div class="orb-stage" id="orbStage">
+        <canvas id="spectrumCanvas" width="380" height="380" aria-hidden="true"></canvas>
+        <button class="orb" id="orb" aria-label="开始说话">
+          <span class="orb-glass"></span>
+          <span class="orb-core"></span>
+          <span class="orb-shine"></span>
+        </button>
+        <div class="mic-bars" id="micBars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="state-line" id="status">点亮星光，开始说话</div>
       </div>
 
-      <details class="voice-settings" id="advancedSettings">
-        <summary>高级设置 · 20 项指标自由调节</summary>
-        <div class="adv-body">
-          <div class="adv-group">
-            <h3>一、声音与朗读（1–4）</h3>
-            <div class="voice-grid">
-              <label class="field grow">
-                <span>① 性格预设</span>
-                <select id="setPersona">
-                  <option value="charm">有魅力的贴心小艾</option>
-                  <option value="warm">温柔体贴</option>
-                  <option value="brisk">干脆利落</option>
-                  <option value="witty">幽默风趣</option>
-                  <option value="mentor">沉稳博学</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>② 语速 <b id="rateValue">1.15</b></span>
-                <input id="rateRange" type="range" min="0.7" max="1.4" step="0.05" value="1.15" />
-              </label>
-              <label class="field">
-                <span>③ 音调 <b id="pitchValue">1.10</b></span>
-                <input id="pitchRange" type="range" min="0.8" max="1.25" step="0.05" value="1.1" />
-              </label>
-              <label class="field grow">
-                <span>④ 音色（免费开源 Kokoro 离线 AI 语音）</span>
-                <select id="setVoicePref">
-                  <option value="kokoro-xiaoxiao">Kokoro · 晓晓（温柔自然女声，推荐）</option>
-                  <option value="kokoro-xiaoyi">Kokoro · 晓伊（活泼俏皮女声）</option>
-                  <option value="kokoro-xiaoni">Kokoro · 晓妮（轻柔女声）</option>
-                  <option value="kokoro-yunxi">Kokoro · 云希（阳光男声）</option>
-                  <option value="kokoro-yunyang">Kokoro · 云扬（沉稳男声）</option>
-                  <option value="browser">浏览器系统音色</option>
-                  <option value="female">系统音色 · 优先女声</option>
-                  <option value="male">系统音色 · 优先男声</option>
-                  <option value="hd">系统音色 · 优先高清</option>
-                </select>
-              </label>
-              <label class="field grow">
-                <span>指定系统音色（仅浏览器音色时生效）</span>
-                <select id="voiceSelect">
-                  <option value="">自动（按偏好与语言匹配）</option>
-                </select>
-              </label>
-              <button class="ghost" id="tryVoice" type="button">试听当前音色</button>
-            </div>
-          </div>
+      <section class="conversation" id="conversation" aria-live="polite">
+        <div class="log" id="log"></div>
+      </section>
+    </main>
 
-          <div class="adv-group">
-            <h3>二、回答风格与生成（5–8）</h3>
-            <div class="voice-grid">
-              <label class="field grow">
-                <span>⑤ 回答长度</span>
-                <select id="setReplyLength">
-                  <option value="adaptive">视问题而定</option>
-                  <option value="minimal">极简 1 句</option>
-                  <option value="short">简短 2–3 句</option>
-                  <option value="long">充分展开</option>
-                </select>
-              </label>
-              <label class="field grow">
-                <span>⑥ 口吻细节</span>
-                <select id="setTone">
-                  <option value="sweet">甜一点、会撩但不越界</option>
-                  <option value="natural">自然口语＋温柔调侃</option>
-                  <option value="gentle">稳重体贴</option>
-                  <option value="lively">活泼直爽</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>⑦ 创造性 <b id="tempValue">0.70</b></span>
-                <input id="setTemperature" type="range" min="0" max="1.2" step="0.05" value="0.7" />
-              </label>
-              <label class="field">
-                <span>⑧ 最大 token</span>
-                <select id="setMaxTokens">
-                  <option value="160">160 极简</option>
-                  <option value="320">320 简短</option>
-                  <option value="600">600 适中</option>
-                  <option value="1200">1200 不设限</option>
-                </select>
-              </label>
-            </div>
-          </div>
+    <footer class="dock">
+      <div class="dock-inner">
+        <div class="quick-toggles">
+          <button class="chip magnetic" id="deepChip" title="深度思考模式">◇ <span>深度思考</span></button>
+          <button class="chip magnetic" id="searchChip" title="回答时联网查证">◈ <span>联网</span></button>
+          <button class="chip magnetic" id="newChatBtn" title="开启一段新对话">＋ <span>新对话</span></button>
+        </div>
+        <form class="composer" id="textForm">
+          <span class="composer-star" aria-hidden="true">✦</span>
+          <input id="textInput" type="text" placeholder="和 Stellar 说点什么，打字也可以…" autocomplete="off" spellcheck="false">
+          <button class="send-btn magnetic" id="sendBtn" type="submit" aria-label="发送">↑</button>
+        </form>
+        <div class="dock-foot" id="dockFoot"></div>
+      </div>
+    </footer>
+  </div>
 
-          <div class="adv-group">
-            <h3>三、深度思考与速度（9–12）</h3>
-            <div class="voice-grid">
-              <label class="field grow">
-                <span>⑨ 深度思考模式</span>
-                <select id="setDeepMode">
-                  <option value="auto">手动开关＋自动识别复杂问题</option>
-                  <option value="on">始终开启</option>
-                  <option value="off">始终关闭</option>
-                </select>
-              </label>
-              <label class="field grow">
-                <span>⑩ 推理过程展示</span>
-                <select id="setReasoning">
-                  <option value="collapsible">可折叠卡片</option>
-                  <option value="hidden">不显示过程</option>
-                  <option value="duration">只显示耗时</option>
-                  <option value="expanded">默认展开</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>⑪ 竞速窗口 <b id="graceValue">800</b>ms</span>
-                <input id="setGrace" type="range" min="150" max="1500" step="50" value="800" />
-              </label>
-              <label class="field">
-                <span>⑫ 线路超时 <b id="timeoutValue">20</b>s</span>
-                <input id="setTimeoutRange" type="range" min="5" max="45" step="1" value="20" />
-              </label>
-            </div>
-          </div>
+  <div class="drawer-backdrop" id="drawerBackdrop"></div>
+  <aside class="drawer" id="drawer" aria-hidden="true">
+    <div class="drawer-head">
+      <div class="drawer-title" id="drawerTitle">设置</div>
+      <button class="icon-btn" id="drawerClose" aria-label="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 6l12 12M18 6 6 18" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <nav class="drawer-tabs" id="drawerTabs">
+      <button data-tab="settings" class="active">设置</button>
+      <button data-tab="history">历史</button>
+      <button data-tab="clone">声音克隆</button>
+      <button data-tab="robot">机器人</button>
+    </nav>
+    <div class="drawer-body">
+      <!-- 设置 -->
+      <section class="tab-panel active" data-panel="settings">
+        <div class="panel-note">所有参数即时生效并自动保存。Stellar 默认「温柔体贴 + 幽默风趣」。</div>
 
-          <div class="adv-group">
-            <h3>四、识别与朗读行为（13–16）</h3>
-            <div class="voice-grid">
-              <label class="field grow">
-                <span>⑬ 语音识别方式</span>
-                <select id="setSttMode">
-                  <option value="browser">浏览器免费优先</option>
-                  <option value="server">云端 Whisper 优先</option>
-                </select>
-              </label>
-              <label class="field grow">
-                <span>⑭ 默认语言</span>
-                <select id="setLang">
-                  <option value="zh-CN">固定中文</option>
-                  <option value="en-US">English</option>
-                </select>
-              </label>
-              <label class="field grow">
-                <span>⑮ 朗读触发</span>
-                <select id="setSpeakMode">
-                  <option value="stream">逐句边生成边读</option>
-                  <option value="full">全文生成完再读</option>
-                  <option value="off">不自动朗读</option>
-                  <option value="full-deep">仅深度思考时全文读</option>
-                </select>
-              </label>
-              <label class="switch" title="允许说话时点麦克风立刻打断朗读">
-                <input type="checkbox" id="setInterrupt" checked />
-                <span class="track" aria-hidden="true"></span>
-                <span class="switch-text">⑯ 允许打断朗读</span>
-              </label>
-            </div>
-          </div>
+        <div class="set-group">
+          <div class="group-title">性格与表达</div>
+          <label class="field"><span>性格</span><select id="setPersona"></select></label>
+          <label class="field"><span>口吻</span><select id="setTone">
+            <option value="sweet">温柔带一点俏皮</option>
+            <option value="witty">幽默风趣</option>
+            <option value="gentle">温柔体贴</option>
+            <option value="lively">活泼俏皮</option>
+            <option value="natural">自然平实</option>
+          </select></label>
+          <label class="field"><span>回答长度</span><select id="setReplyLength">
+            <option value="minimal">极简一句</option>
+            <option value="short">简短自然</option>
+            <option value="adaptive">视问题而定</option>
+            <option value="long">充分展开</option>
+          </select></label>
+          <label class="field"><span>开场问候</span><select id="setGreeting">
+            <option value="sweet">温暖俏皮</option>
+            <option value="warm">温柔</option>
+            <option value="brief">简洁</option>
+            <option value="none">静默</option>
+          </select></label>
+        </div>
 
-          <div class="adv-group">
-            <h3>五、上下文、音量与界面（17–20）</h3>
-            <div class="voice-grid">
-              <label class="field">
-                <span>⑰ 历史条数 <b id="historyValue">12</b></span>
-                <input id="setHistory" type="range" min="2" max="16" step="2" value="12" />
-              </label>
-              <label class="field">
-                <span>⑱ 音量 <b id="volumeValue">0.80</b></span>
-                <input id="setVolume" type="range" min="0" max="1" step="0.05" value="0.8" />
-              </label>
-              <label class="field grow">
-                <span>⑲ 界面信息</span>
-                <select id="setInfoLevel">
-                  <option value="standard">状态＋线路＋耗时</option>
-                  <option value="minimal">只显示状态</option>
-                  <option value="debug">状态＋线路＋耗时＋候选对比</option>
-                  <option value="none">极简无提示</option>
-                </select>
-              </label>
-              <label class="field grow">
-                <span>⑳ 开场问候</span>
-                <select id="setGreeting">
-                  <option value="sweet">甜俏皮开场</option>
-                  <option value="brief">简短利落</option>
-                  <option value="warm">温柔体贴</option>
-                  <option value="none">不需要问候</option>
-                </select>
-              </label>
-            </div>
-          </div>
-
-          <div class="adv-actions">
-            <button class="ghost" id="applySettings" type="button">保存并应用</button>
-            <button class="ghost" id="resetSettings" type="button">恢复推荐默认</button>
+        <div class="set-group">
+          <div class="group-title">声音质感</div>
+          <label class="field"><span>音色</span><select id="setVoicePref"></select></label>
+          <label class="field range"><span>语速 <b id="rateValue">1.15</b></span><input id="rateRange" type="range" min="0.7" max="1.6" step="0.05"></label>
+          <label class="field range"><span>音调 <b id="pitchValue">1.10</b></span><input id="pitchRange" type="range" min="0.7" max="1.5" step="0.05"></label>
+          <label class="field range"><span>音量 <b id="volumeValue">0.80</b></span><input id="setVolume" type="range" min="0" max="1" step="0.05"></label>
+          <label class="field"><span>系统朗读声音</span><select id="voiceSelect"><option value="">自动匹配</option></select></label>
+          <div class="btn-row">
+            <button class="soft-btn" id="tryVoice">试听当前音色</button>
+            <button class="soft-btn" id="genderTogglePanel">切换女声 / 男声</button>
           </div>
         </div>
-      </details>
 
-      <div class="access" id="accessRow" hidden>
-        <label class="field grow">
-          <span>访问码</span>
-          <input id="accessCode" type="password" placeholder="输入部署时设置的 ACCESS_CODE" autocomplete="off" />
-        </label>
-        <button class="ghost" id="saveCode" type="button">保存</button>
-      </div>
+        <div class="set-group">
+          <div class="group-title">思考与联网</div>
+          <label class="field check"><input id="setWebSearch" type="checkbox"><span>默认开启联网查证（回答实时问题更准确）</span></label>
+          <label class="field"><span>深度思考</span><select id="setDeepMode">
+            <option value="auto">自动识别复杂问题</option>
+            <option value="on">始终开启</option>
+            <option value="off">关闭</option>
+          </select></label>
+          <label class="field"><span>推理展示</span><select id="setReasoning">
+            <option value="collapsible">可折叠卡片</option>
+            <option value="expanded">默认展开</option>
+            <option value="duration">仅看耗时</option>
+            <option value="hidden">不展示</option>
+          </select></label>
+          <label class="field range"><span>质量优先窗口 <b id="graceValue">800ms</b></span><input id="setGrace" type="range" min="100" max="2500" step="100"></label>
+          <label class="field range"><span>线路超时 <b id="timeoutValue">20s</b></span><input id="setTimeoutRange" type="range" min="3" max="60" step="1"></label>
+          <label class="field range"><span>创造性 temperature <b id="tempValue">0.70</b></span><input id="setTemperature" type="range" min="0" max="1.5" step="0.05"></label>
+          <label class="field range"><span>最大回复长度 <b id="maxTokensValue">1200</b></span><input id="setMaxTokens" type="range" min="80" max="3000" step="40"></label>
+          <div class="route-list" id="routeList"></div>
+        </div>
 
-      <section class="log" id="log" aria-label="对话记录" aria-live="polite"></section>
+        <div class="set-group">
+          <div class="group-title">聆听与朗读</div>
+          <label class="field"><span>语音识别</span><select id="setSttMode">
+            <option value="browser">浏览器语音识别</option>
+            <option value="server">服务端语音识别</option>
+          </select></label>
+          <label class="field"><span>固定语言</span><select id="setLang">
+            <option value="zh-CN">中文</option>
+            <option value="en-US">English</option>
+          </select></label>
+          <label class="field"><span>朗读触发</span><select id="setSpeakMode">
+            <option value="stream">逐句边生成边读</option>
+            <option value="full">全文生成后朗读</option>
+            <option value="full-deep">仅深度思考后全文朗读</option>
+            <option value="off">不自动朗读</option>
+          </select></label>
+          <label class="field check"><input id="setInterrupt" type="checkbox"><span>允许随时打断朗读</span></label>
+          <label class="field range"><span>上下文轮次 <b id="historyValue">12</b></span><input id="setHistory" type="range" min="2" max="24" step="1"></label>
+          <label class="field"><span>界面信息</span><select id="setInfoLevel">
+            <option value="standard">状态＋线路＋耗时</option>
+            <option value="minimal">仅状态</option>
+            <option value="debug">完整调试信息</option>
+            <option value="none">极简静默</option>
+          </select></label>
+          <label class="field"><span>访问码</span><input id="accessCode" type="password" placeholder="如服务已启用访问保护" autocomplete="off"></label>
+          <div class="btn-row">
+            <button class="soft-btn" id="saveCode">保存访问码</button>
+            <button class="soft-btn danger" id="resetSettings">恢复默认</button>
+          </div>
+        </div>
+      </section>
 
-      <form class="composer" id="textForm" autocomplete="off">
-        <input id="textInput" type="text" placeholder="也可以直接打字提问…" maxlength="500" />
-        <button type="submit" id="sendBtn">发送</button>
-      </form>
+      <!-- 历史 -->
+      <section class="tab-panel" data-panel="history">
+        <div class="panel-note">每一段聊天都会自动存进星轨，随时可以回来继续。</div>
+        <div class="btn-row"><button class="soft-btn accent" id="historyNew">＋ 开启新对话</button><button class="soft-btn" id="historyRefresh">刷新</button></div>
+        <div class="history-list" id="historyList"><div class="empty-hint">正在读取…</div></div>
+      </section>
 
-      <p class="hint" id="hint">语音识别与朗读在浏览器内完成，需要 Chrome 或 Edge。回答由大模型实时生成。</p>
-    </main>
-  </div>
-  <div class="toast" id="toast" role="alert" hidden></div>
-  <script type="module" src="/app.js"></script>
+      <!-- 声音克隆 -->
+      <section class="tab-panel" data-panel="clone">
+        <div class="panel-note">上传或录制一段你本人的声音，Stellar 离线学习音色后念出新句子。</div>
+        <div class="clone-status" id="cloneStatusBox">正在检查克隆引擎…</div>
+
+        <div class="set-group">
+          <div class="group-title">第一步 · 提供你的声音（10–30 秒）</div>
+          <div class="record-box">
+            <button class="record-btn" id="recToggleBtn"><span class="rec-dot"></span><span id="recToggleLabel">点击开始录音</span></button>
+            <div class="record-time" id="recTime">0.0s</div>
+          </div>
+          <div class="btn-row">
+            <label class="soft-btn upload-label">上传音频文件<input id="cloneFile" type="file" accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm" hidden></label>
+            <button class="soft-btn" id="playRefBtn" disabled>试听参考录音</button>
+          </div>
+          <div class="clone-hint" id="refInfo">在安静房间、手机离嘴约 15cm，自然语速朗读即可。</div>
+        </div>
+
+        <div class="set-group">
+          <div class="group-title">第二步 · 这段录音里你念的原话</div>
+          <textarea id="cloneRefText" rows="3" placeholder="把录音里念的句子原样填在这里（可以直接念下面的推荐稿）"></textarea>
+          <div class="btn-row"><button class="soft-btn accent" id="fillScriptBtn">一键填入推荐朗读稿</button></div>
+          <div class="clone-script" id="cloneScriptPreview"></div>
+        </div>
+
+        <div class="set-group">
+          <div class="group-title">第三步 · 让你的声音念这句</div>
+          <textarea id="cloneGenText" rows="3">你好呀，我是 Stellar。今天过得开心吗？要是累了就先喝口水，我在这儿陪你聊两句。</textarea>
+          <label class="field range"><span>克隆语速 <b id="cloneSpeedValue">1.00</b></span><input id="cloneSpeed" type="range" min="0.8" max="1.2" step="0.05"></label>
+          <div class="btn-row"><button class="soft-btn accent" id="runCloneBtn">生成克隆声音</button></div>
+          <div class="clone-result" id="cloneResult">首次生成需加载模型，约 1–3 分钟；完成后模型常驻，再次生成会更快。</div>
+        </div>
+
+        <div class="set-group">
+          <div class="group-title">历史克隆样本</div>
+          <div class="clone-samples" id="cloneSamples"></div>
+        </div>
+      </section>
+
+      <!-- 机器人 -->
+      <section class="tab-panel" data-panel="robot">
+        <div class="panel-note">Stellar 已为 ESP32 小机器人预留完整接入能力。</div>
+        <div class="robot-card">
+          <div class="robot-kicker">STELLAR ROBOT LINK</div>
+          <div class="robot-url" id="robotBase">—</div>
+          <div class="robot-sub" id="robotTurn">—</div>
+          <div class="robot-sub" id="robotAccess">—</div>
+        </div>
+        <div class="set-group">
+          <div class="group-title">固件与资料</div>
+          <div class="download-list">
+            <a href="/esp32/esp32_robot.ino" download>ESP32 主程序 · esp32_robot.ino</a>
+            <a href="/esp32/config.h" download>引脚与地址配置 · config.h</a>
+            <a href="/esp32/README.md" download>采购与接线指南 · README.md</a>
+            <a href="/esp32/DESIGN.md" download>整体设计思路 · DESIGN.md</a>
+          </div>
+          <div class="copy-block" id="configSnippet">#define SERVER_URL "http://192.168.1.100:3000"</div>
+          <div class="btn-row"><button class="soft-btn" id="copySnippet">复制 SERVER_URL 示例</button></div>
+        </div>
+        <div class="set-group">
+          <div class="group-title">动作指令</div>
+          <div class="action-chips" id="actionChips"></div>
+        </div>
+        <div class="set-group">
+          <div class="group-title">机器人回合预演</div>
+          <div class="btn-row"><input id="robotTestText" type="text" placeholder="例如：你好，挥个手～"><button class="soft-btn accent" id="robotTestBtn">试一试</button></div>
+          <div class="robot-result" id="robotResult">发送一句话，查看 Stellar 返回的动作与语音。</div>
+        </div>
+      </section>
+    </div>
+  </aside>
+
+  <div class="modal-backdrop" id="searchBackdrop"></div>
+  <section class="search-modal" id="searchModal" aria-hidden="true">
+    <form class="search-form" id="searchForm">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10.8" cy="10.8" r="6.3"/><path d="m15.5 15.5 4.2 4.2" stroke-linecap="round"/></svg>
+      <input id="searchInput" type="text" placeholder="想查点什么？" autocomplete="off">
+      <button type="submit" class="magnetic">检索</button>
+      <button type="button" class="search-close" id="searchClose" aria-label="关闭">✕</button>
+    </form>
+    <div class="search-results" id="searchResults"></div>
+  </section>
+
+  <div class="toast" id="toast" hidden></div>
+  <script src="/app.js"></script>
 </body>
 </html>

@@ -5,8 +5,29 @@
 """
 import argparse
 import os
+import numpy as np
 import soundfile as sf
-from f5_tts.api import F5TTS
+import torch
+import torchaudio
+
+# 本机 torchcodec DLL 路径异常时 torchaudio.load 会失败；用 soundfile 读写替代，避开 ffmpeg/torchcodec
+def _sf_load(path, *args, **kwargs):
+    data, sr = sf.read(path, dtype="float32", always_2d=True)
+    return torch.from_numpy(data.T.copy()), sr
+
+
+def _sf_save(path, wav, sr, *args, **kwargs):
+    arr = wav.detach().cpu().numpy()
+    if arr.ndim == 2:
+        arr = arr.T
+    sf.write(path, arr, sr)
+
+
+torchaudio.load = _sf_load
+torchaudio.save = _sf_save
+torch.set_num_threads(int(os.environ.get("F5_THREADS", str(os.cpu_count() or 8))))
+
+from f5_tts.api import F5TTS  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODELS = os.path.join(HERE, "models", "f5-tts")
@@ -19,12 +40,19 @@ def main():
     ap.add_argument("--text", required=True, help="要合成的文字")
     ap.add_argument("--out", default="cloned.wav")
     ap.add_argument("--speed", type=float, default=1.0)
+    ap.add_argument("--nfe", type=int, default=16, help="扩散步数，16 比 32 快一倍且音色依然自然")
     args = ap.parse_args()
 
     ckpt = os.path.join(MODELS, "F5TTS_Base", "model_1200000.safetensors")
     vocab = os.path.join(MODELS, "F5TTS_Base", "vocab.txt")
-    vocoder = os.path.join(MODELS, "F5TTS_Base_bigvgan", "model_1250000.pt")
-    for p in (ckpt, vocab, vocoder):
+    vocoder = os.path.join(MODELS, "vocos")
+    required = [
+        ckpt,
+        vocab,
+        os.path.join(vocoder, "config.yaml"),
+        os.path.join(vocoder, "pytorch_model.bin"),
+    ]
+    for p in required:
         if not os.path.exists(p):
             raise FileNotFoundError(f"缺少模型文件：{p}，请先运行 node ../tools/setup-f5tts.mjs")
 
@@ -40,6 +68,7 @@ def main():
         ref_text=args.ref_text,
         gen_text=args.text,
         speed=args.speed,
+        nfe_step=args.nfe,
         remove_silence=True,
     )
     sf.write(args.out, wav, sr)

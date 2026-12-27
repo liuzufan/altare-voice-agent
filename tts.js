@@ -1,4 +1,4 @@
-// 免费开源 AI 语音合成：Kokoro-82M（Apache 2.0，本地离线，CPU 可跑）
+// 开源 AI 语音合成：Kokoro-82M（Apache 2.0，本地离线，CPU 可跑）
 // 常驻 Python 进程加载模型，逐行 JSON 通信；模型缺失时回退在线中文 TTS
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
