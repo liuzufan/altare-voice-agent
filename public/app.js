@@ -18,29 +18,95 @@ const els = {
   toast: $('toast'),
   deepThink: $('deepThink'),
   persona: $('persona'),
-  voiceSettings: $('voiceSettings'),
+  advancedSettings: $('advancedSettings'),
   voiceSelect: $('voiceSelect'),
   rateRange: $('rateRange'),
   pitchRange: $('pitchRange'),
   rateValue: $('rateValue'),
   pitchValue: $('pitchValue'),
-  resetVoice: $('resetVoice'),
+  setPersona: $('setPersona'),
+  setVoicePref: $('setVoicePref'),
+  setReplyLength: $('setReplyLength'),
+  setTone: $('setTone'),
+  setTemperature: $('setTemperature'),
+  tempValue: $('tempValue'),
+  setMaxTokens: $('setMaxTokens'),
+  setDeepMode: $('setDeepMode'),
+  setReasoning: $('setReasoning'),
+  setGrace: $('setGrace'),
+  graceValue: $('graceValue'),
+  setTimeoutRange: $('setTimeoutRange'),
+  timeoutValue: $('timeoutValue'),
+  setSttMode: $('setSttMode'),
+  setLang: $('setLang'),
+  setSpeakMode: $('setSpeakMode'),
+  setInterrupt: $('setInterrupt'),
+  setHistory: $('setHistory'),
+  historyValue: $('historyValue'),
+  setVolume: $('setVolume'),
+  volumeValue: $('volumeValue'),
+  setInfoLevel: $('setInfoLevel'),
+  setGreeting: $('setGreeting'),
+  applySettings: $('applySettings'),
+  resetSettings: $('resetSettings'),
 };
 
 const SpeechRecognitionImpl = window.SpeechRecognition || window.webkitSpeechRecognition;
 
+// 20 项指标推荐默认（来自用户问卷）
+const DEFAULTS = {
+  persona: 'charm',
+  rate: 1.15,
+  pitch: 1.1,
+  voicePref: 'auto',
+  replyLength: 'adaptive',
+  tone: 'sweet',
+  temperature: 0.7,
+  maxTokens: 1200,
+  deepMode: 'auto',
+  reasoningDisplay: 'collapsible',
+  raceGraceMs: 800,
+  routeTimeoutMs: 20000,
+  sttMode: 'browser',
+  lang: 'zh-CN',
+  speakMode: 'stream',
+  interrupt: true,
+  historyLimit: 12,
+  volume: 0.8,
+  infoLevel: 'standard',
+  greeting: 'sweet',
+  voiceURI: '',
+};
+
+const DEEP_KEYWORDS =
+  /(为什么|怎么(办|做|规划|安排|设计|选|学|提升|判断|比较)|如何(规划|安排|设计|选择|判断|比较|提高|解决)|区别|对比|利弊|优缺点|策略|方案|计划|推理|分析|算一下|计算|几(天|周|个月)|预算|适合我|帮我(决定|分析|规划|比较)|是不是|会不会|该不该|原因|逻辑|python|代码|excel|面试|职场|感情|关系|纠结|建议)/i;
+
+function autoDeepDetect(text) {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  return s.length >= 45 || DEEP_KEYWORDS.test(s);
+}
+
+function isDeepActive(text) {
+  const mode = state.settings.deepMode;
+  if (mode === 'off') return false;
+  if (mode === 'on') return true;
+  return autoDeepDetect(text);
+}
+
 const state = {
   config: null,
+  settings: { ...DEFAULTS },
   mode: 'browser',
   lang: 'zh-CN',
   phase: 'idle',
   generating: false,
   speakAborted: false,
   deepThink: false,
-  persona: 'warm',
+  persona: 'charm',
   voiceURI: '',
-  rate: 1,
-  pitch: 1,
+  rate: 1.15,
+  pitch: 1.1,
   messages: [],
   recognition: null,
   recorder: null,
@@ -48,6 +114,7 @@ const state = {
   chunks: [],
   accessCode: sessionStorage.getItem('accessCode') || '',
   toastTimer: 0,
+  greetingShown: false,
 };
 
 function toast(message) {
@@ -79,10 +146,18 @@ function setPhase(phase) {
   els.orb.disabled = phase === 'thinking';
   els.orb.setAttribute('aria-label', phase === 'listening' ? '停止聆听' : '开始说话');
 
+  if (state.settings.infoLevel === 'none') {
+    els.status.textContent = '';
+    return;
+  }
   if (phase === 'idle') els.status.textContent = '点击麦克风开始说话';
   if (phase === 'listening') els.status.textContent = state.mode === 'browser' ? '正在聆听…' : '正在录音…再点一次结束';
   if (phase === 'thinking') els.status.textContent = state.deepThink ? '深度思考中…（先推理再回答，稍等几秒）' : '正在思考…';
-  if (phase === 'speaking') els.status.textContent = '正在朗读…（点击麦克风可打断）';
+  if (phase === 'speaking') {
+    els.status.textContent = state.settings.interrupt
+      ? '正在朗读…（点击麦克风可打断）'
+      : '正在朗读…（当前设置不允许打断）';
+  }
 }
 
 async function api(path, options = {}) {
@@ -112,9 +187,22 @@ function hasCjk(text) {
 function pickVoice(lang) {
   const voices = window.speechSynthesis.getVoices();
   const target = lang.toLowerCase();
+  const prefix = target.split('-')[0];
+  const sameLang = voices.filter((v) => v.lang.replace('_', '-').toLowerCase().startsWith(prefix));
+  const pool = sameLang.length > 0 ? sameLang : voices;
+  const pref = state.settings.voicePref;
+  const patterns = {
+    female: /female|woman|xiaoxiao|huihui|tingting|yaoyao|mei|luna|zira|samantha|victoria|karen|moira|tessa|女/i,
+    male: /male|man|yunxi|yunyang|kangkang|david|mark|daniel|alex|guy|男/i,
+    hd: /natural|online|enhanced|neural|premium|hd/i,
+  };
+  if (patterns[pref]) {
+    const hit = pool.find((v) => patterns[pref].test(v.name));
+    if (hit) return hit;
+  }
   return (
-    voices.find((v) => v.lang.replace('_', '-').toLowerCase() === target) ||
-    voices.find((v) => v.lang.replace('_', '-').toLowerCase().startsWith(target.split('-')[0])) ||
+    pool.find((v) => v.lang.replace('_', '-').toLowerCase() === target) ||
+    pool[0] ||
     null
   );
 }
@@ -178,6 +266,7 @@ const speech = {
     utter.lang = state.lang;
     utter.rate = state.rate;
     utter.pitch = state.pitch;
+    utter.volume = state.settings.volume;
     const chosen = state.voiceURI ? window.speechSynthesis.getVoices().find((v) => v.voiceURI === state.voiceURI) : null;
     const voice = chosen || pickVoice(state.lang);
     if (voice) utter.voice = voice;
@@ -200,6 +289,7 @@ const speech = {
       }
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
+      audio.volume = state.settings.volume;
       this.audio = audio;
       this.audioUrl = url;
       const done = () => {
@@ -396,6 +486,8 @@ function handleUserText(raw) {
 
 function addRouteMeta(bubble, race, routeName) {
   if (!race || !race.winner) return;
+  const level = state.settings.infoLevel;
+  if (level === 'none' || level === 'minimal') return;
   const parts = [];
   if (race.winner.ttftMs != null) parts.push(`首字 ${(race.winner.ttftMs / 1000).toFixed(2)}s`);
   if (race.reason === 'quality_within_window' && race.gapMs != null) {
@@ -412,7 +504,7 @@ function addRouteMeta(bubble, race, routeName) {
     parts.push('竞速线路全部失败，走顺序兜底');
   }
   const others = (race.candidates || []).filter((c) => c.status !== 'winner' && c.ttftMs != null);
-  if (others.length > 0) {
+  if (others.length > 0 && level === 'debug') {
     parts.push(`其他：${others.map((c) => `${c.model} ${(c.ttftMs / 1000).toFixed(2)}s`).join('、')}`);
   }
   const meta = document.createElement('div');
@@ -435,12 +527,14 @@ async function askLlm() {
   let thinkBody = null;
   let thinkStartAt = 0;
 
+  const reasoningDisplay = state.settings.reasoningDisplay;
   const ensureThink = () => {
+    if (reasoningDisplay === 'hidden') return;
     if (thinkEl) return;
     thinkStartAt = Date.now();
     thinkEl = document.createElement('details');
     thinkEl.className = 'think';
-    thinkEl.open = true;
+    thinkEl.open = reasoningDisplay === 'collapsible' || reasoningDisplay === 'expanded';
     const summary = document.createElement('summary');
     summary.textContent = '深度思考中…';
     thinkBody = document.createElement('div');
@@ -450,13 +544,13 @@ async function askLlm() {
     els.log.insertBefore(thinkEl, bubble);
   };
   const setReasoning = (text) => {
-    if (!text) return;
+    if (!text || reasoningDisplay === 'hidden' || reasoningDisplay === 'duration') return;
     ensureThink();
     thinkBody.textContent = text;
     scrollLog();
   };
   const appendReasoning = (text) => {
-    if (!text) return;
+    if (!text || reasoningDisplay === 'hidden' || reasoningDisplay === 'duration') return;
     ensureThink();
     thinkBody.textContent += text;
     scrollLog();
@@ -464,16 +558,33 @@ async function askLlm() {
   const finishThink = () => {
     if (!thinkEl) return;
     const seconds = ((Date.now() - thinkStartAt) / 1000).toFixed(1);
-    thinkEl.open = false;
-    thinkEl.querySelector('summary').textContent = `深度思考过程 · ${seconds}s（点击展开）`;
+    thinkEl.open = reasoningDisplay === 'expanded';
+    thinkEl.querySelector('summary').textContent =
+      reasoningDisplay === 'expanded'
+        ? `深度思考过程 · ${seconds}s`
+        : `深度思考过程 · ${seconds}s（点击展开）`;
   };
 
   try {
-    const history = state.messages.slice(-8);
+    const s = state.settings;
+    const history = state.messages.slice(-s.historyLimit);
+    const deepThink = s.deepMode === 'off' ? false : s.deepMode === 'on' ? true : 'auto';
+    state.deepThink = isDeepActive(history.filter((m) => m.role === 'user').at(-1)?.content || '');
     const res = await api('/api/chat', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ messages: history, deepThink: state.deepThink, persona: state.persona }),
+      body: JSON.stringify({
+        messages: history,
+        deepThink,
+        persona: s.persona,
+        tone: s.tone,
+        replyLength: s.replyLength,
+        temperature: s.temperature,
+        maxTokens: s.maxTokens,
+        raceGraceMs: s.raceGraceMs,
+        routeTimeoutMs: s.routeTimeoutMs,
+        historyLimit: s.historyLimit,
+      }),
     });
     if (!res.ok) throw new Error(await readError(res));
     if (!res.body) throw new Error('浏览器不支持流式响应');
@@ -522,11 +633,14 @@ async function askLlm() {
             full += delta;
             bubble.textContent = full;
             scrollLog();
-            ttsBuffer += delta;
-            const { sentences, rest } = splitSentences(ttsBuffer);
-            if (sentences.length > 0) {
-              sentences.forEach((s) => speech.push(s));
-              ttsBuffer = rest;
+            const speakMode = state.settings.speakMode;
+            if (speakMode === 'stream') {
+              ttsBuffer += delta;
+              const { sentences, rest } = splitSentences(ttsBuffer);
+              if (sentences.length > 0) {
+                sentences.forEach((s) => speech.push(s));
+                ttsBuffer = rest;
+              }
             }
           }
         } catch {
@@ -545,8 +659,16 @@ async function askLlm() {
     }
     state.messages.push({ role: 'assistant', content: full });
     if (raceMeta) addRouteMeta(bubble, raceMeta, els.badge.textContent.replace(/^当前线路：/, '') || '');
-    const tail = ttsBuffer.trim();
-    if (tail) speech.push(tail);
+    const speakMode = state.settings.speakMode;
+    if (speakMode === 'stream') {
+      const tail = ttsBuffer.trim();
+      if (tail) speech.push(tail);
+    } else if (
+      speakMode === 'full' ||
+      (speakMode === 'full-deep' && state.deepThink)
+    ) {
+      speech.push(full);
+    }
     state.generating = false;
     if (!speech.playing && speech.queue.length === 0 && state.phase === 'speaking') setPhase('idle');
   } catch (err) {
@@ -567,6 +689,10 @@ function toggleOrb() {
     return;
   }
   if (state.phase === 'speaking') {
+    if (!state.settings.interrupt) {
+      toast('当前设置为「不允许打断朗读」，可在高级设置中开启');
+      return;
+    }
     state.speakAborted = true;
     speech.reset();
     setPhase('idle');
@@ -582,7 +708,13 @@ function updateHint() {
     state.mode === 'browser'
       ? '语音识别与朗读在浏览器内完成，推荐 Chrome / Edge；对话并发请求多条线路竞速，质量优先、慢超阈值自动用更快模型。'
       : '识别使用云端 Whisper，中文回复自动改用浏览器朗读；对话并发请求多条线路竞速，质量优先、慢超阈值自动用更快模型。';
-  els.hint.textContent = `${base}${state.deepThink ? ' 深度思考已开启：先推理再回答，响应会慢几秒。' : ''}`;
+  const deepNote =
+    state.settings.deepMode === 'off'
+      ? ' 深度思考已关闭。'
+      : state.settings.deepMode === 'on'
+        ? ' 深度思考始终开启：先推理再回答，会慢几秒。'
+        : ' 深度思考自动识别复杂问题，简单问题走极速。';
+  els.hint.textContent = `${base}${deepNote}`;
 }
 
 function populateVoices() {
@@ -598,7 +730,7 @@ function populateVoices() {
   els.voiceSelect.innerHTML = '';
   const auto = document.createElement('option');
   auto.value = '';
-  auto.textContent = '自动（按语言匹配）';
+  auto.textContent = '自动（按偏好与语言匹配）';
   els.voiceSelect.appendChild(auto);
   sorted.forEach((v) => {
     const opt = document.createElement('option');
@@ -609,34 +741,127 @@ function populateVoices() {
   els.voiceSelect.value = sorted.some((v) => v.voiceURI === current) ? current : '';
 }
 
-function applyVoiceSettingsUi() {
-  els.rateRange.value = String(state.rate);
-  els.pitchRange.value = String(state.pitch);
-  els.rateValue.textContent = state.rate.toFixed(2);
-  els.pitchValue.textContent = state.pitch.toFixed(2);
+function renderGreeting() {
+  els.log.querySelectorAll('[data-greeting="1"]').forEach((el) => el.remove());
+  const lines = {
+    sweet: '嗨～我是小艾，想聊点什么呀？点麦克风就好～',
+    brief: '在，请说。',
+    warm: '你好呀，我在呢，慢慢说～',
+    none: '',
+  };
+  const text = lines[state.settings.greeting] || '';
+  if (!text) return;
+  const el = addBubble('assistant', text);
+  el.dataset.greeting = '1';
+}
+
+function applySettingsUi() {
+  const s = state.settings;
+  state.mode = s.sttMode;
+  state.lang = s.lang;
+  state.persona = s.persona;
+  state.rate = s.rate;
+  state.pitch = s.pitch;
+  state.voiceURI = s.voiceURI || '';
+  state.deepThink = s.deepMode === 'on';
+
+  // 顶部快捷控件
+  els.mode.value = s.sttMode;
+  els.lang.value = s.lang;
+  if (els.persona.querySelector(`option[value="${s.persona}"]`)) els.persona.value = s.persona;
+  els.deepThink.checked = state.deepThink;
+
+  // 高级面板 20 项
+  if (els.setPersona.querySelector(`option[value="${s.persona}"]`)) els.setPersona.value = s.persona;
+  els.rateRange.value = String(s.rate);
+  els.pitchRange.value = String(s.pitch);
+  els.rateValue.textContent = Number(s.rate).toFixed(2);
+  els.pitchValue.textContent = Number(s.pitch).toFixed(2);
+  els.setVoicePref.value = s.voicePref;
   els.voiceSelect.value = state.voiceURI;
+  els.setReplyLength.value = s.replyLength;
+  els.setTone.value = s.tone;
+  els.setTemperature.value = String(s.temperature);
+  els.tempValue.textContent = Number(s.temperature).toFixed(2);
+  els.setMaxTokens.value = String(s.maxTokens);
+  els.setDeepMode.value = s.deepMode;
+  els.setReasoning.value = s.reasoningDisplay;
+  els.setGrace.value = String(s.raceGraceMs);
+  els.graceValue.textContent = String(s.raceGraceMs);
+  els.setTimeoutRange.value = String(Math.round(s.routeTimeoutMs / 1000));
+  els.timeoutValue.textContent = String(Math.round(s.routeTimeoutMs / 1000));
+  els.setSttMode.value = s.sttMode;
+  els.setLang.value = s.lang;
+  els.setSpeakMode.value = s.speakMode;
+  els.setInterrupt.checked = Boolean(s.interrupt);
+  els.setHistory.value = String(s.historyLimit);
+  els.historyValue.textContent = String(s.historyLimit);
+  els.setVolume.value = String(s.volume);
+  els.volumeValue.textContent = Number(s.volume).toFixed(2);
+  els.setInfoLevel.value = s.infoLevel;
+  els.setGreeting.value = s.greeting;
+
+  els.badge.hidden = s.infoLevel === 'none';
+  if (s.infoLevel === 'none') els.hint.hidden = true;
+  updateHint();
+  setPhase(state.phase);
+}
+
+function saveSettings(message) {
+  localStorage.setItem('voiceSettings', JSON.stringify(state.settings));
+  applySettingsUi();
+  if (message) toast(message);
+}
+
+function readAdvancedSettings(silent = false) {
+  const s = state.settings;
+  s.persona = els.setPersona.value;
+  s.rate = Number(els.rateRange.value);
+  s.pitch = Number(els.pitchRange.value);
+  s.voicePref = els.setVoicePref.value;
+  s.replyLength = els.setReplyLength.value;
+  s.tone = els.setTone.value;
+  s.temperature = Number(els.setTemperature.value);
+  s.maxTokens = Number(els.setMaxTokens.value);
+  s.deepMode = els.setDeepMode.value;
+  s.reasoningDisplay = els.setReasoning.value;
+  s.raceGraceMs = Number(els.setGrace.value);
+  s.routeTimeoutMs = Number(els.setTimeoutRange.value) * 1000;
+  s.sttMode = els.setSttMode.value;
+  s.lang = els.setLang.value;
+  s.speakMode = els.setSpeakMode.value;
+  s.interrupt = els.setInterrupt.checked;
+  s.historyLimit = Number(els.setHistory.value);
+  s.volume = Number(els.setVolume.value);
+  s.infoLevel = els.setInfoLevel.value;
+  const prevGreeting = s.greeting;
+  s.greeting = els.setGreeting.value;
+  if (prevGreeting !== s.greeting) renderGreeting();
+  saveSettings(silent ? '' : '设置已保存并立即生效');
 }
 
 async function init() {
-  els.lang.value = navigator.language.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en-US';
-  state.lang = els.lang.value;
-
-  const savedRate = Number(localStorage.getItem('voiceRate'));
-  const savedPitch = Number(localStorage.getItem('voicePitch'));
-  state.rate = Number.isFinite(savedRate) && savedRate >= 0.7 && savedRate <= 1.4 ? savedRate : 1;
-  state.pitch = Number.isFinite(savedPitch) && savedPitch >= 0.8 && savedPitch <= 1.25 ? savedPitch : 1;
-  state.voiceURI = localStorage.getItem('voiceURI') || '';
-
   try {
     const res = await fetch('/api/config');
     state.config = await res.json();
   } catch {
-    state.config = { routes: [], race: { lanes: [], fallbacks: [], graceMs: 500 }, serverStt: false, serverTts: false, accessRequired: false, sttModel: '', ttsModel: '', ttsVoice: '' };
+    state.config = { routes: [], race: { lanes: [], fallbacks: [], graceMs: 800 }, serverStt: false, serverTts: false, accessRequired: false, sttModel: '', ttsModel: '', ttsVoice: '' };
     toast('无法读取服务配置');
   }
 
+  const serverDefaults = state.config.defaults || {};
+  const saved = (() => {
+    try {
+      return JSON.parse(localStorage.getItem('voiceSettings') || '{}') || {};
+    } catch {
+      return {};
+    }
+  })();
+  state.settings = { ...DEFAULTS, ...serverDefaults, ...saved };
+  if (!state.settings.voiceURI) state.settings.voiceURI = localStorage.getItem('voiceURI') || '';
+
   const routes = Array.isArray(state.config.routes) ? state.config.routes : [];
-  const race = state.config.race || { lanes: [], fallbacks: [], graceMs: 500 };
+  const race = state.config.race || { lanes: [], fallbacks: [], graceMs: 800 };
   if (race.lanes && race.lanes.length >= 2) {
     els.badge.textContent = `并发竞速 ${race.lanes.length} 路 · 兜底 ${(race.fallbacks || []).length} 路`;
     els.badge.title = [
@@ -652,10 +877,10 @@ async function init() {
   }
 
   const deepCfg = state.config.deep || { available: false, routes: [], maxTokens: 1200 };
-  state.deepThink = Boolean(deepCfg.available) && localStorage.getItem('deepThink') === '1';
-  els.deepThink.checked = state.deepThink;
   if (!deepCfg.available) {
+    state.settings.deepMode = 'off';
     els.deepThink.disabled = true;
+    els.setDeepMode.disabled = true;
     els.deepThink.parentElement.title = '当前线路未配置 deepBody，无法开启深度思考';
   } else {
     els.deepThink.parentElement.title = `深度思考线路：${(deepCfg.routes || []).map((r) => r.model).join('、')}（最多 ${deepCfg.maxTokens} token）`;
@@ -663,29 +888,26 @@ async function init() {
 
   const personas = Array.isArray(state.config.personas) && state.config.personas.length
     ? state.config.personas
-    : [
-        { key: 'warm', name: '温柔体贴' },
-        { key: 'brisk', name: '干脆利落' },
-        { key: 'witty', name: '幽默风趣' },
-        { key: 'mentor', name: '沉稳博学' },
-      ];
-  els.persona.innerHTML = '';
-  personas.forEach((p) => {
-    const opt = document.createElement('option');
-    opt.value = p.key;
-    opt.textContent = p.name;
-    opt.title = p.prompt || '';
-    els.persona.appendChild(opt);
+    : [{ key: 'charm', name: '有魅力的贴心小艾' }];
+  [els.persona, els.setPersona].forEach((select) => {
+    select.innerHTML = '';
+    personas.forEach((p) => {
+      const opt = document.createElement('option');
+      opt.value = p.key;
+      opt.textContent = p.name;
+      opt.title = p.prompt || '';
+      select.appendChild(opt);
+    });
   });
-  const savedPersona = localStorage.getItem('persona');
-  state.persona = personas.some((p) => p.key === savedPersona) ? savedPersona : state.config.defaultPersona || personas[0].key;
-  if (!personas.some((p) => p.key === state.persona)) state.persona = personas[0].key;
-  els.persona.value = state.persona;
 
   if (!state.config.serverStt) {
-    const option = els.mode.querySelector('option[value="server"]');
-    option.disabled = true;
-    option.textContent = '云端语音识别（未配置）';
+    [els.mode, els.setSttMode].forEach((select) => {
+      const option = select.querySelector('option[value="server"]');
+      if (option) {
+        option.disabled = true;
+        option.textContent = '云端语音识别（未配置）';
+      }
+    });
   }
 
   if (state.config.accessRequired) {
@@ -693,17 +915,12 @@ async function init() {
     els.accessCode.value = state.accessCode;
   }
 
-  if (!SpeechRecognitionImpl && !state.config.serverStt) {
-    els.hint.textContent = '当前浏览器不支持语音识别且未启用云端识别，请使用 Chrome / Edge 打开。';
-  } else {
-    updateHint();
-  }
-
   if ('speechSynthesis' in window) {
     populateVoices();
     window.speechSynthesis.onvoiceschanged = () => populateVoices();
   }
-  applyVoiceSettingsUi();
+  applySettingsUi();
+  renderGreeting();
 
   els.orb.addEventListener('click', toggleOrb);
 
@@ -712,6 +929,7 @@ async function init() {
     speech.reset();
     state.messages = [];
     els.log.innerHTML = '';
+    renderGreeting();
     toast('已清空对话');
   });
 
@@ -721,65 +939,55 @@ async function init() {
     toast(state.accessCode ? '访问码已保存' : '已清除访问码');
   });
 
+  // 顶部快捷控件同步到 20 项设置
   els.mode.addEventListener('change', () => {
-    if (state.phase === 'listening') {
-      if (state.mode === 'browser') stopBrowserRecognition();
-      else stopServerRecording();
-    }
-    state.mode = els.mode.value;
-    updateHint();
+    state.settings.sttMode = els.mode.value;
+    saveSettings();
   });
-
   els.lang.addEventListener('change', () => {
-    state.lang = els.lang.value;
+    state.settings.lang = els.lang.value;
     if (state.phase === 'listening') {
       if (state.mode === 'browser') stopBrowserRecognition();
       else stopServerRecording();
     }
     populateVoices();
+    saveSettings();
   });
-
   els.persona.addEventListener('change', () => {
-    state.persona = els.persona.value;
-    localStorage.setItem('persona', state.persona);
-    const name = els.persona.selectedOptions[0]?.textContent || state.persona;
-    toast(`性格已切换为「${name}」`);
+    state.settings.persona = els.persona.value;
+    saveSettings(`性格已切换为「${els.persona.selectedOptions[0]?.textContent || state.settings.persona}」`);
+  });
+  els.deepThink.addEventListener('change', () => {
+    state.settings.deepMode = els.deepThink.checked ? 'on' : 'auto';
+    saveSettings(els.deepThink.checked ? '已始终开启深度思考' : '已切回自动识别复杂问题');
   });
 
+  // 高级面板：所有控件即时生效
+  const advControls = [
+    els.setPersona, els.rateRange, els.pitchRange, els.setVoicePref, els.setReplyLength,
+    els.setTone, els.setTemperature, els.setMaxTokens, els.setDeepMode, els.setReasoning,
+    els.setGrace, els.setTimeoutRange, els.setSttMode, els.setLang, els.setSpeakMode,
+    els.setInterrupt, els.setHistory, els.setVolume, els.setInfoLevel, els.setGreeting,
+  ];
+  advControls.forEach((el) => {
+    el.addEventListener('change', () => readAdvancedSettings(false));
+    if (el.type === 'range') el.addEventListener('input', () => readAdvancedSettings(true));
+  });
   els.voiceSelect.addEventListener('change', () => {
-    state.voiceURI = els.voiceSelect.value;
-    if (state.voiceURI) localStorage.setItem('voiceURI', state.voiceURI);
-    else localStorage.removeItem('voiceURI');
+    state.settings.voiceURI = els.voiceSelect.value;
+    saveSettings(state.settings.voiceURI ? '已指定系统音色' : '已恢复自动匹配音色');
   });
-
-  els.rateRange.addEventListener('input', () => {
-    state.rate = Number(els.rateRange.value);
-    els.rateValue.textContent = state.rate.toFixed(2);
-    localStorage.setItem('voiceRate', String(state.rate));
-  });
-
-  els.pitchRange.addEventListener('input', () => {
-    state.pitch = Number(els.pitchRange.value);
-    els.pitchValue.textContent = state.pitch.toFixed(2);
-    localStorage.setItem('voicePitch', String(state.pitch));
-  });
-
-  els.resetVoice.addEventListener('click', () => {
-    state.voiceURI = '';
-    state.rate = 1;
-    state.pitch = 1;
-    localStorage.removeItem('voiceURI');
+  els.applySettings.addEventListener('click', () => readAdvancedSettings(false));
+  els.resetSettings.addEventListener('click', () => {
+    state.settings = { ...DEFAULTS };
+    localStorage.removeItem('voiceSettings');
     localStorage.removeItem('voiceRate');
     localStorage.removeItem('voicePitch');
-    applyVoiceSettingsUi();
-    toast('已恢复默认声音设置');
-  });
-
-  els.deepThink.addEventListener('change', () => {
-    state.deepThink = els.deepThink.checked;
-    localStorage.setItem('deepThink', state.deepThink ? '1' : '0');
-    toast(state.deepThink ? '已开启深度思考：先推理再回答，会慢几秒' : '已关闭深度思考：恢复极速竞速');
-    updateHint();
+    localStorage.removeItem('voiceURI');
+    localStorage.removeItem('persona');
+    localStorage.removeItem('deepThink');
+    renderGreeting();
+    saveSettings('已恢复 20 项推荐默认');
   });
 
   els.textForm.addEventListener('submit', (event) => {

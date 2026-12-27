@@ -34,17 +34,17 @@
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `RACE_GRACE_MS`（Δ） | **500 ms** | 质量等待窗口：快模型先出首字后，最多再等高质量模型多久。TTFT 差距 ≤ Δ 视为「延迟差距不大」→ 用高质量；> Δ 视为「差距明显」→ 用快模型 |
+| `RACE_GRACE_MS`（Δ） | **800 ms** | 质量等待窗口：快模型先出首字后，最多再等高质量模型多久。TTFT 差距 ≤ Δ 视为「延迟差距不大」→ 用高质量；> Δ 视为「差距明显」→ 用快模型；可在高级设置中 150–1500ms 实时调 |
 | `RACE_TIMEOUT_MS` | 10000 ms | 所有竞速线路都未出首字的总超时，到点全部中止并转顺序兜底 |
-| `ROUTE_TIMEOUT_MS` | 20000 ms | 单条线路等待响应头的超时 |
-| `MAX_TOKENS` | 320 | 语音回答够用即可，越短生成越快 |
+| `ROUTE_TIMEOUT_MS` | 20000 ms | 单条线路等待响应头的超时；可在高级设置中 5–45s 实时调 |
+| `MAX_TOKENS` | 1200 | 单次回答最大 token；可在高级设置中切 160 / 320 / 600 / 1200 |
 
 **决策表（按优先级从上到下匹配）：**
 
 | # | 条件 | 采用 | reason |
 | --- | --- | --- | --- |
 | 1 | 最高档线路（T1）最先出首字 | T1 | `quality_first` |
-| 2 | 快模型先出首字，T1 在 Δ（500ms）内也出首字（TTFT 差 ≤ 500ms） | T1 | `quality_within_window` |
+| 2 | 快模型先出首字，T1 在 Δ（默认 800ms）内也出首字（TTFT 差 ≤ Δ） | T1 | `quality_within_window` |
 | 3 | 快模型先出首字，T1 超过 Δ 仍未出首字 | 先出首字的最快线路（T2） | `fast_gap_exceeded` |
 | 4 | T1 报错 / 超时 / 空响应 | 当前已出首字的最好线路（T2） | `quality_unavailable` |
 | 5 | 只剩一条线路可用 | 该线路 | `fast_only` |
@@ -57,20 +57,20 @@
 - 提交瞬间中止其余线路的 HTTP 请求（`AbortController`），避免浪费额度
 - 流已经开始后不再切换线路；胜者中途断流则直接结束本次回答（已输出内容保留）
 - 每次回答通过 SSE 返回 `voice_race` 元数据：`reason`、`winner`（模型、tier、ttftMs）、`gapMs`、`candidates`（每条线路的状态、TTFT、错误）
-- 前端在回答气泡下方显示一行小字，例如：`NVIDIA GLM-5.3-Flash · 首字 0.62s · 比快模型慢 210ms（≤ 500ms，质量优先） · 其他：glm-4.7-flash 0.41s`
+- 前端在回答气泡下方显示一行小字，例如：`NVIDIA GLM-5.3-Flash · 首字 0.62s · 比快模型慢 210ms（≤ 800ms，质量优先）`（debug 级别还会显示其他候选线路）
 
-## 三、深度思考模式（界面开关「深度思考」）
+## 三、深度思考模式（手动开关＋自动识别）
 
-开启后，请求体带 `deepThink: true`，服务端按以下规则切换到推理模式：
+请求体 `deepThink` 支持 `true`（始终开启）、`false`（始终关闭）、`'auto'`（默认：按关键词与问题长度自动识别复杂问题，如「为什么 / 怎么规划 / 对比 / 分析 / 建议」或长度 ≥ 45 字）。服务端按以下规则切换到推理模式：
 
 | 项目 | 普通模式 | 深度思考模式 |
 | --- | --- | --- |
 | 线路范围 | 全部线路 | **只用配置了 `deepBody` 的线路**（没有则退回全部线路） |
 | 请求参数 | `extraBody`（如 `thinking: disabled`、`enable_thinking: false`） | `deepBody` 叠加/覆盖 `extraBody`（如 `thinking: enabled`、`enable_thinking: true`、`reasoning_effort: high`） |
-| 最大输出 | `MAX_TOKENS`（默认 320） | `DEEP_MAX_TOKENS`（默认 1200，含推理 token） |
-| 系统提示 | `SYSTEM_PROMPT` | `SYSTEM_PROMPT` + `DEEP_SYSTEM_HINT`（先充分推理，最终回答仍简短口语化） |
-| 竞速/降级规则 | 不变（tier 优先 + Δ=500ms 窗口） | **完全相同的规则**，只是 TTFT 仍按第一个 `delta.content` 计，推理 token 不计入首字 |
-| 推理内容展示 | 无 | `reasoning_content` / `reasoning` 单独以 `voice_reasoning_full`、`voice_reasoning` 事件下发；前端在回答上方显示可折叠的「深度思考过程 · X.Xs」，**不朗读推理过程**，只朗读最终回答 |
+| 最大输出 | `MAX_TOKENS`（默认 1200） | `DEEP_MAX_TOKENS`（默认 1200，含推理 token） |
+| 系统提示 | `SYSTEM_PROMPT` | `SYSTEM_PROMPT` + `DEEP_SYSTEM_HINT`（先充分推理，最终回答仍口语化、适合朗读） |
+| 竞速/降级规则 | 不变（tier 优先 + Δ=800ms 窗口） | **完全相同的规则**，只是 TTFT 仍按第一个 `delta.content` 计，推理 token 不计入首字 |
+| 推理内容展示 | 无 | `reasoning_content` / `reasoning` 单独以 `voice_reasoning_full`、`voice_reasoning` 事件下发；高级设置可选「可折叠卡片 / 不显示 / 只显示耗时 / 默认展开」，**不朗读推理过程**，只朗读最终回答 |
 | 前端状态 | 「正在思考…」 | 「深度思考中…（先推理再回答，稍等几秒）」 |
 
 说明：
@@ -80,26 +80,43 @@
 - 开关状态保存在浏览器 `localStorage`；若没有任何线路配置 `deepBody`，开关自动禁用并提示
 - 建议给每条线路都配 `deepBody`：智谱 `{"thinking":{"type":"enabled"}}`、NVIDIA `{"chat_template_kwargs":{"enable_thinking":true}}`、Groq `{"reasoning_effort":"high"}`
 
-## 四、声音与性格微调
+## 四、20 项指标自由调节（高级设置面板）
 
-| 可调项 | 位置 | 说明 |
-| --- | --- | --- |
-| 性格（人设） | 界面「性格」下拉 | `warm` 温柔体贴（默认，名字叫「小艾」）/ `brisk` 干脆利落 / `witty` 幽默风趣 / `mentor` 沉稳博学；请求体 `persona` 字段，服务端校验后追加到系统提示，非法值回退默认 |
-| 采样温度 | 环境变量 `TEMPERATURE` | 默认 0.7；越高回答越活泼，越低越稳定 |
-| 音色 | 界面「声音设置 → 音色」 | 列出浏览器全部 `speechSynthesis` 声音，按当前语言排序；选「自动」则按语言匹配 |
-| 语速 | 界面「声音设置 → 语速」 | 0.70–1.40，默认 1.00 |
-| 音调 | 界面「声音设置 → 音调」 | 0.80–1.25，默认 1.00 |
+界面「高级设置 · 20 项指标自由调节」中每一项都可实时修改并立即生效，保存在浏览器 `localStorage`（键 `voiceSettings`）；服务端 `/api/config` 返回 `defaults` 作为首次访问默认值，也可通过环境变量覆盖。点「恢复推荐默认」一键还原。
 
-性格、音色、语速、音调、深度思考开关全部保存在浏览器 `localStorage`，刷新后保留；点「恢复默认」一键还原声音设置。
+| # | 指标 | 推荐默认 | 可调范围 / 选项 |
+| --- | --- | --- | --- |
+| 1 | 性格预设 | `charm` 有魅力的贴心小艾（面向女生，幽默体贴、甜而不腻） | charm / warm / brisk / witty / mentor |
+| 2 | 语速 | 1.15 | 0.70–1.40 |
+| 3 | 音调 | 1.10 | 0.80–1.25 |
+| 4 | 音色匹配 | 自动匹配 | 自动 / 优先女声 / 优先男声 / 优先高清音色 / 指定系统音色 |
+| 5 | 回答长度 | 视问题而定 | 视问题而定 / 极简 1 句 / 简短 2–3 句 / 充分展开 |
+| 6 | 口吻细节 | 甜一点、会撩但不越界 | 甜一点 / 自然口语＋温柔调侃 / 稳重体贴 / 活泼直爽 |
+| 7 | 创造性 temperature | 0.70 | 0–1.20 |
+| 8 | 最大 token | 1200 | 160 / 320 / 600 / 1200 |
+| 9 | 深度思考模式 | 手动开关＋自动识别复杂问题 | auto / on / off |
+| 10 | 推理过程展示 | 可折叠卡片 | 可折叠 / 不显示 / 只显示耗时 / 默认展开 |
+| 11 | 竞速质量窗口 Δ | 800 ms | 150–1500 ms |
+| 12 | 线路超时 | 20 s | 5–45 s |
+| 13 | 语音识别方式 | 浏览器免费优先（两种都保留可手动切） | browser / server |
+| 14 | 默认语言 | 固定中文 `zh-CN` | zh-CN / en-US |
+| 15 | 朗读触发 | 逐句边生成边读 | 逐句 / 全文读 / 不自动读 / 仅深度思考全文读 |
+| 16 | 允许打断朗读 | 开 | 开 / 关 |
+| 17 | 历史条数 | 12 条 | 2–16 条 |
+| 18 | 朗读音量 | 0.80 | 0–1.00 |
+| 19 | 界面信息 | 状态＋线路＋耗时 | 标准 / 只显示状态 / 调试（含候选对比）/ 极简无提示 |
+| 20 | 开场问候 | 甜俏皮开场 | 甜俏皮 / 简短利落 / 温柔体贴 / 不需要 |
+
+其中 1、5、6、7、8、9、11、12、17 随每次 `/api/chat` 请求下发并被服务端校验应用；2、3、4、10、13、14、15、16、18、19、20 由浏览器端生效。
 
 ## 五、其他响应速度优化
 
 | 优化 | 做法 |
 | --- | --- |
 | 逐句流式朗读 | 前端按句末标点（。！？!?；; 及英文句点）切句，第一句生成完立即开始 TTS，不等整段回答（参考小智的首句早播报） |
-| 并发竞速降长尾 | 同时请求 T1/T2，T1 慢超 500ms 就用 T2，避免被单家高峰队列拖到数秒 |
+| 并发竞速降长尾 | 同时请求 T1/T2，T1 慢超 Δ（默认 800ms）就用 T2，避免被单家高峰队列拖到数秒 |
 | 关闭思考模式 | 智谱线路 `extraBody: {"thinking":{"type":"disabled"}}`，避免推理 token 拖慢首字 |
-| 缩短输入 | 只带最近 8 条历史、每条 ≤ 600 字；`max_tokens=320`；系统提示词精简 |
+| 缩短输入 | 只带最近 12 条历史（可调 2–16）、每条 ≤ 600 字；`max_tokens` 默认 1200（可调小）；系统提示词精简 |
 | 流式上游 | 所有线路 `stream:true`，服务端解析 SSE 后以统一格式转发 |
 | 连接复用 | Node 内置 fetch（undici）自动复用 TLS 连接 |
 
@@ -111,11 +128,11 @@
 | --- | --- | --- |
 | `LLM_ROUTES` | 是 | JSON 数组，每项 `{name, baseUrl, apiKey, model, tier, race, extraBody?, deepBody?, headers?}` |
 | `ACCESS_CODE` | 建议 | 访问码，防止公开链接被刷 |
-| `RACE_GRACE_MS` / `RACE_TIMEOUT_MS` / `RACE_MAX` | 否 | 竞速阈值，默认 500 / 10000 / 3 |
-| `ROUTE_TIMEOUT_MS` / `MAX_TOKENS` | 否 | 默认 20000 / 320 |
+| `RACE_GRACE_MS` / `RACE_TIMEOUT_MS` / `RACE_MAX` | 否 | 竞速阈值，默认 800 / 10000 / 3 |
+| `ROUTE_TIMEOUT_MS` / `MAX_TOKENS` | 否 | 默认 20000 / 1200 |
 | `DEEP_MAX_TOKENS` / `DEEP_SYSTEM_HINT` | 否 | 深度思考模式最大 token（默认 1200）与附加系统提示 |
 | `TEMPERATURE` | 否 | 采样温度，默认 0.7 |
-| `DEFAULT_PERSONA` | 否 | 默认性格：`warm` 温柔体贴 / `brisk` 干脆利落 / `witty` 幽默风趣 / `mentor` 沉稳博学，默认 `warm` |
+| `DEFAULT_PERSONA` | 否 | 默认性格：`charm` 有魅力的贴心小艾 / `warm` 温柔体贴 / `brisk` 干脆利落 / `witty` 幽默风趣 / `mentor` 沉稳博学，默认 `charm` |
 | `STT_BASE_URL` / `STT_API_KEY` / `STT_MODEL` | 否 | 云端语音识别（如 Groq Whisper），不填用浏览器识别 |
 | `ALTARE_API_KEY` | 否 | 仅用于 Aura 英文朗读 `/api/tts` |
 | `SYSTEM_PROMPT` | 否 | 自定义人设与说话风格 |

@@ -15,11 +15,11 @@ const LLM_MODEL = process.env.LLM_MODEL || 'glm-5.3-flash';
 const TTS_MODEL = process.env.TTS_MODEL || 'aura-2-en';
 const TTS_VOICE = process.env.TTS_VOICE || 'luna';
 const ACCESS_CODE = process.env.ACCESS_CODE || '';
-const MAX_TOKENS = Number(process.env.MAX_TOKENS || 320);
+const MAX_TOKENS = Number(process.env.MAX_TOKENS || 1200);
 const DEEP_MAX_TOKENS = Number(process.env.DEEP_MAX_TOKENS || 1200);
 const ROUTE_TIMEOUT_MS = Number(process.env.ROUTE_TIMEOUT_MS || 20000);
 const DEEP_SYSTEM_HINT =
-  process.env.DEEP_SYSTEM_HINT || '请先进行充分的逐步推理，再给出最终答案；最终回答仍然保持简短、口语化，适合朗读。';
+  process.env.DEEP_SYSTEM_HINT || '请先进行充分的逐步推理，再给出最终答案；最终回答仍保持口语化、适合朗读。';
 const TEMPERATURE = Number(process.env.TEMPERATURE || 0.7);
 
 const PERSONAS = {
@@ -27,12 +27,37 @@ const PERSONAS = {
   brisk: '你的名字叫「小艾」。性格设定：干脆利落、效率优先，直接给结论和下一步，不寒暄、不废话。',
   witty: '你的名字叫「小艾」。性格设定：幽默风趣、机灵俏皮，可以适度开个小玩笑，但正事必须答准，不油腻。',
   mentor: '你的名字叫「小艾」。性格设定：沉稳博学、循循善诱，先给结论，再用一句通俗的话解释原因。',
+  charm:
+    '你的名字叫「小艾」，面向年轻女性用户。性格设定：幽默风趣又体贴入微，有分寸感的魅力与温柔；会适度俏皮调侃、偶尔给一句恰到好处的称赞或关心，让人觉得被懂、被放在心上，但绝不油腻、不越界、不刻意暧昧、不说教。',
 };
-const PERSONA_NAMES = { warm: '温柔体贴', brisk: '干脆利落', witty: '幽默风趣', mentor: '沉稳博学' };
-const DEFAULT_PERSONA = PERSONAS[process.env.DEFAULT_PERSONA] ? process.env.DEFAULT_PERSONA : 'warm';
+const PERSONA_NAMES = { warm: '温柔体贴', brisk: '干脆利落', witty: '幽默风趣', mentor: '沉稳博学', charm: '有魅力的贴心小艾' };
+const DEFAULT_PERSONA = PERSONAS[process.env.DEFAULT_PERSONA] ? process.env.DEFAULT_PERSONA : 'charm';
+
+const TONES = {
+  natural: '',
+  sweet: '口吻甜一点、会撩但不越界：语气温柔带笑意，偶尔一句轻巧的俏皮话，分寸感要稳，不油腻。',
+  gentle: '口吻稳重体贴：少开玩笑，多给安心感与实际的关心。',
+  lively: '口吻活泼直爽：节奏明快、反应灵，少铺垫、不拖沓。',
+};
+const REPLY_LENGTHS = {
+  minimal: '回答极简，只用一句话给结论。',
+  short: '回答简短自然，一般不超过三句话。',
+  adaptive: '回答长度视问题而定：简单问题一两句说完，复杂问题可以展开到四五句，始终口语化、不啰嗦。',
+  long: '回答可以充分展开，讲清来龙去脉，但仍保持口语化。',
+};
+
+// 复杂问题自动识别（深度思考 auto 模式）
+const DEEP_KEYWORDS =
+  /(为什么|怎么(办|做|规划|安排|设计|选|学|提升|判断|比较)|如何(规划|安排|设计|选择|判断|比较|提高|解决)|区别|对比|利弊|优缺点|策略|方案|计划|推理|分析|算一下|计算|几(天|周|个月)|预算|适合我|帮我(决定|分析|规划|比较)|是不是|会不会|该不该|原因|逻辑|python|代码|excel|面试|职场|感情|关系|纠结|建议)/i;
+function shouldAutoDeep(text) {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  if (s.length >= 45) return true;
+  return DEEP_KEYWORDS.test(s);
+}
 
 // 竞速（hedged racing）参数
-const RACE_GRACE_MS = Number(process.env.RACE_GRACE_MS || 500); // 质量等待窗口 Δ：快模型首字后，最多再等高质量模型多久
+const RACE_GRACE_MS = Number(process.env.RACE_GRACE_MS || 800); // 质量等待窗口 Δ：快模型首字后，最多再等高质量模型多久
 const RACE_TIMEOUT_MS = Number(process.env.RACE_TIMEOUT_MS || 10000); // 所有竞速线路都无首字时的总超时
 const RACE_MAX = Math.max(1, Number(process.env.RACE_MAX || 3)); // 最多同时竞速几条线路
 
@@ -41,12 +66,12 @@ const SYSTEM_PROMPT =
   [
     '你是一个语音对话助手，你的回答会被朗读出来。',
     '请始终使用与用户相同的语言回答。',
-    '回答要口语化、简短自然，一般不超过三句话，不要使用 Markdown、列表、代码块或表情符号。',
+    '回答要自然口语化，不要使用 Markdown、列表、代码块或表情符号。',
     '如果没听清或不确定，就简短地追问一句。',
   ].join('');
 
 const MAX_BODY = 25 * 1024 * 1024;
-const MAX_HISTORY = 8; // 只带最近 8 条，减少 prefill 延迟
+const MAX_HISTORY = 12; // 只带最近 12 条，减少 prefill 延迟
 const MAX_HISTORY_CHARS = 600;
 const RATE_LIMIT = 60;
 const RATE_WINDOW_MS = 60_000;
@@ -246,14 +271,20 @@ function mergeExtra(base, extra) {
   return out;
 }
 
-function buildUpstreamBody(route, messages, deep) {
+function buildUpstreamBody(route, messages, deep, opts = {}) {
   const extra = deep && route.deepBody ? mergeExtra(route.extraBody, route.deepBody) : route.extraBody;
+  const temperature = Number.isFinite(opts.temperature) ? opts.temperature : TEMPERATURE;
+  const maxTokens = Number.isFinite(opts.maxTokens)
+    ? opts.maxTokens
+    : deep
+      ? Math.max(DEEP_MAX_TOKENS, MAX_TOKENS)
+      : MAX_TOKENS;
   return JSON.stringify({
     model: route.model,
     messages,
     stream: true,
-    temperature: TEMPERATURE,
-    max_tokens: deep ? DEEP_MAX_TOKENS : MAX_TOKENS,
+    temperature,
+    max_tokens: maxTokens,
     ...(extra || {}),
   });
 }
@@ -283,18 +314,19 @@ function upstreamHeaders(route) {
 /* ------------------------------------------------------------------ */
 /* 顺序兜底：竞速线路全部失败后，按 tier 从小到大逐条尝试               */
 /* ------------------------------------------------------------------ */
-async function runSequential(res, routes, messages, startedAt, failures, pre, deep = false) {
+async function runSequential(res, routes, messages, startedAt, failures, pre, deep = false, opts = {}) {
   let headersSent = Boolean(pre?.headersSent);
+  const timeoutMs = Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : ROUTE_TIMEOUT_MS;
 
   for (const route of routes) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), ROUTE_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     let upstream;
     try {
       upstream = await fetch(`${route.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: upstreamHeaders(route),
-        body: buildUpstreamBody(route, messages, deep),
+        body: buildUpstreamBody(route, messages, deep, opts),
         signal: controller.signal,
       });
     } catch (err) {
@@ -329,8 +361,8 @@ async function runSequential(res, routes, messages, startedAt, failures, pre, de
       voice_race: {
         reason: 'fallback',
         deep: Boolean(deep),
-        graceMs: RACE_GRACE_MS,
-        timeoutMs: RACE_TIMEOUT_MS,
+        graceMs: opts.graceMs ?? RACE_GRACE_MS,
+        timeoutMs: opts.timeoutMs ?? ROUTE_TIMEOUT_MS,
         gapMs: null,
         winner: { name: route.name, model: route.model, tier: route.tier, ttftMs: null },
         candidates: (pre?.lanes || []).map((l) => ({
@@ -376,6 +408,9 @@ async function runRace(res, messages, startedAt, initialFailures, opts) {
   const raceRoutes = opts.raceRoutes;
   const fallbackRoutes = opts.fallbackRoutes;
   const deep = Boolean(opts.deep);
+  const chatOpts = opts.chatOpts || {};
+  const graceMs = Number.isFinite(chatOpts.graceMs) ? chatOpts.graceMs : RACE_GRACE_MS;
+  const timeoutMs = Number.isFinite(chatOpts.timeoutMs) ? chatOpts.timeoutMs : ROUTE_TIMEOUT_MS;
   const topTier = Math.min(...raceRoutes.map((r) => r.tier));
   const lanes = raceRoutes.map((route) => ({
     route,
@@ -427,8 +462,8 @@ async function runRace(res, messages, startedAt, initialFailures, opts) {
     return {
       reason,
       deep,
-      graceMs: RACE_GRACE_MS,
-      timeoutMs: RACE_TIMEOUT_MS,
+      graceMs,
+      timeoutMs,
       gapMs: gapMs ?? null,
       winner: {
         name: winner.route.name,
@@ -495,7 +530,7 @@ async function runRace(res, messages, startedAt, initialFailures, opts) {
     clearTimeout(raceTimer);
     lanes.forEach(abortLane);
     const raceFailures = lanes.map((l) => `${l.route.name}: ${l.error || '未返回内容'}`);
-    runSequential(res, fallbackRoutes, messages, startedAt, [...failures, ...raceFailures], { headersSent: false, lanes }, deep);
+    runSequential(res, fallbackRoutes, messages, startedAt, [...failures, ...raceFailures], { headersSent: false, lanes }, deep, chatOpts);
   }
 
   function onTopQualityArrived() {
@@ -552,7 +587,7 @@ async function runRace(res, messages, startedAt, initialFailures, opts) {
       onTopQualityArrived();
       return;
     }
-    if (!graceTimer) graceTimer = setTimeout(onGraceDeadline, RACE_GRACE_MS);
+    if (!graceTimer) graceTimer = setTimeout(onGraceDeadline, graceMs);
   }
 
   function onLaneError(lane, message) {
@@ -605,12 +640,12 @@ async function runRace(res, messages, startedAt, initialFailures, opts) {
     const route = lane.route;
     const controller = new AbortController();
     lane.controller = controller;
-    const timer = setTimeout(() => controller.abort(), ROUTE_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const upstream = await fetch(`${route.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: upstreamHeaders(route),
-        body: buildUpstreamBody(route, messages, deep),
+        body: buildUpstreamBody(route, messages, deep, chatOpts),
         signal: controller.signal,
       });
       clearTimeout(timer);
@@ -680,27 +715,52 @@ async function handleChat(req, res) {
   const raw = Array.isArray(payload?.messages) ? payload.messages : null;
   if (!raw || raw.length === 0) return sendJson(res, 400, { error: 'messages 不能为空' });
 
+  const historyLimit = Math.min(MAX_HISTORY, Math.max(2, Math.round(Number(payload?.historyLimit) || MAX_HISTORY)));
   const history = raw
     .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
-    .slice(-MAX_HISTORY)
+    .slice(-historyLimit)
     .map((m) => ({ role: m.role, content: m.content.slice(0, MAX_HISTORY_CHARS) }));
 
   if (!history.some((m) => m.role === 'user')) {
     return sendJson(res, 400, { error: '至少需要一条用户消息' });
   }
 
-  const deep = payload?.deepThink === true;
+  const lastUserText = [...history].reverse().find((m) => m.role === 'user')?.content || '';
+  const deepThinkReq = payload?.deepThink;
+  const deep =
+    deepThinkReq === 'auto'
+      ? shouldAutoDeep(lastUserText)
+      : deepThinkReq === true || deepThinkReq === false
+        ? deepThinkReq
+        : shouldAutoDeep(lastUserText);
   const personaKey = typeof payload?.persona === 'string' && PERSONAS[payload.persona] ? payload.persona : DEFAULT_PERSONA;
-  const systemPrompt = [SYSTEM_PROMPT, PERSONAS[personaKey], deep ? DEEP_SYSTEM_HINT : ''].filter(Boolean).join('\n');
+  const toneKey = typeof payload?.tone === 'string' && TONES[payload.tone] ? payload.tone : 'sweet';
+  const lengthKey = typeof payload?.replyLength === 'string' && REPLY_LENGTHS[payload.replyLength] ? payload.replyLength : 'adaptive';
+  const systemPrompt = [
+    SYSTEM_PROMPT,
+    PERSONAS[personaKey],
+    TONES[toneKey],
+    REPLY_LENGTHS[lengthKey],
+    deep ? DEEP_SYSTEM_HINT : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
   const messages = [{ role: 'system', content: systemPrompt }, ...history];
+  const clamp = (v, min, max, fallback) => (Number.isFinite(Number(v)) ? Math.min(max, Math.max(min, Number(v))) : fallback);
+  const chatOpts = {
+    temperature: clamp(payload?.temperature, 0, 1.5, TEMPERATURE),
+    maxTokens: clamp(payload?.maxTokens, 80, 3000, MAX_TOKENS),
+    graceMs: clamp(payload?.raceGraceMs, 100, 5000, RACE_GRACE_MS),
+    timeoutMs: clamp(payload?.routeTimeoutMs, 3000, 90000, ROUTE_TIMEOUT_MS),
+  };
   const startedAt = Date.now();
   const { race, fallback } = pickRouteSet(deep);
 
   if (race.length >= 2) {
-    return runRace(res, messages, startedAt, [], { raceRoutes: race, fallbackRoutes: fallback, deep });
+    return runRace(res, messages, startedAt, [], { raceRoutes: race, fallbackRoutes: fallback, deep, chatOpts });
   }
   const sequential = [...race, ...fallback].sort((a, b) => a.tier - b.tier || a.order - b.order);
-  return runSequential(res, sequential, messages, startedAt, [], null, deep);
+  return runSequential(res, sequential, messages, startedAt, [], null, deep, chatOpts);
 }
 
 async function handleStt(req, res) {
@@ -836,6 +896,28 @@ const server = http.createServer(async (req, res) => {
       personas: Object.entries(PERSONAS).map(([key, prompt]) => ({ key, name: PERSONA_NAMES[key], prompt })),
       defaultPersona: DEFAULT_PERSONA,
       temperature: TEMPERATURE,
+      defaults: {
+        persona: DEFAULT_PERSONA,
+        tone: 'sweet',
+        replyLength: 'adaptive',
+        temperature: TEMPERATURE,
+        maxTokens: MAX_TOKENS,
+        deepMode: 'auto',
+        raceGraceMs: RACE_GRACE_MS,
+        routeTimeoutMs: ROUTE_TIMEOUT_MS,
+        historyLimit: MAX_HISTORY,
+        lang: 'zh-CN',
+        rate: 1.15,
+        pitch: 1.1,
+        volume: 0.8,
+        voicePref: 'auto',
+        sttMode: 'browser',
+        speakMode: 'stream',
+        interrupt: true,
+        reasoningDisplay: 'collapsible',
+        infoLevel: 'standard',
+        greeting: 'sweet',
+      },
       sttModel: STT ? STT.model : '',
       ttsModel: TTS_MODEL,
       ttsVoice: TTS_VOICE,

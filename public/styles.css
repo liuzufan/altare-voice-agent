@@ -309,6 +309,36 @@ button {
   cursor: pointer;
 }
 
+.adv-body {
+  border-top: 1px solid var(--border);
+  margin-top: 8px;
+  padding-top: 4px;
+}
+
+.adv-group {
+  padding: 6px 0 10px;
+  border-bottom: 1px dashed var(--border);
+}
+
+.adv-group:last-of-type {
+  border-bottom: none;
+}
+
+.adv-group h3 {
+  margin: 6px 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: 0.02em;
+}
+
+.adv-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 0 4px;
+}
+
 .access[hidden] {
   display: none;
 }

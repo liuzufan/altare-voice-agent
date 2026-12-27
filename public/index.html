@@ -50,13 +50,14 @@
         <label class="field">
           <span>性格</span>
           <select id="persona">
+            <option value="charm">有魅力的贴心小艾</option>
             <option value="warm">温柔体贴</option>
             <option value="brisk">干脆利落</option>
             <option value="witty">幽默风趣</option>
             <option value="mentor">沉稳博学</option>
           </select>
         </label>
-        <label class="switch" title="开启后模型先逐步推理再回答，响应会慢几秒">
+        <label class="switch" title="勾选＝始终深度思考；不勾选＝自动识别复杂问题（可在高级设置里彻底关闭）">
           <input type="checkbox" id="deepThink" />
           <span class="track" aria-hidden="true"></span>
           <span class="switch-text">深度思考</span>
@@ -64,24 +65,186 @@
         <button class="ghost" id="clear" type="button">清空对话</button>
       </div>
 
-      <details class="voice-settings" id="voiceSettings">
-        <summary>声音设置（音色 / 语速 / 音调）</summary>
-        <div class="voice-grid">
-          <label class="field grow">
-            <span>音色</span>
-            <select id="voiceSelect">
-              <option value="">自动（按语言匹配）</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>语速 <b id="rateValue">1.00</b></span>
-            <input id="rateRange" type="range" min="0.7" max="1.4" step="0.05" value="1" />
-          </label>
-          <label class="field">
-            <span>音调 <b id="pitchValue">1.00</b></span>
-            <input id="pitchRange" type="range" min="0.8" max="1.25" step="0.05" value="1" />
-          </label>
-          <button class="ghost" id="resetVoice" type="button">恢复默认</button>
+      <details class="voice-settings" id="advancedSettings">
+        <summary>高级设置 · 20 项指标自由调节</summary>
+        <div class="adv-body">
+          <div class="adv-group">
+            <h3>一、声音与朗读（1–4）</h3>
+            <div class="voice-grid">
+              <label class="field grow">
+                <span>① 性格预设</span>
+                <select id="setPersona">
+                  <option value="charm">有魅力的贴心小艾</option>
+                  <option value="warm">温柔体贴</option>
+                  <option value="brisk">干脆利落</option>
+                  <option value="witty">幽默风趣</option>
+                  <option value="mentor">沉稳博学</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>② 语速 <b id="rateValue">1.15</b></span>
+                <input id="rateRange" type="range" min="0.7" max="1.4" step="0.05" value="1.15" />
+              </label>
+              <label class="field">
+                <span>③ 音调 <b id="pitchValue">1.10</b></span>
+                <input id="pitchRange" type="range" min="0.8" max="1.25" step="0.05" value="1.1" />
+              </label>
+              <label class="field">
+                <span>④ 音色匹配</span>
+                <select id="setVoicePref">
+                  <option value="auto">自动匹配</option>
+                  <option value="female">优先女声</option>
+                  <option value="male">优先男声</option>
+                  <option value="hd">优先高清音色</option>
+                </select>
+              </label>
+              <label class="field grow">
+                <span>指定系统音色（可选）</span>
+                <select id="voiceSelect">
+                  <option value="">自动（按语言匹配）</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div class="adv-group">
+            <h3>二、回答风格与生成（5–8）</h3>
+            <div class="voice-grid">
+              <label class="field grow">
+                <span>⑤ 回答长度</span>
+                <select id="setReplyLength">
+                  <option value="adaptive">视问题而定</option>
+                  <option value="minimal">极简 1 句</option>
+                  <option value="short">简短 2–3 句</option>
+                  <option value="long">充分展开</option>
+                </select>
+              </label>
+              <label class="field grow">
+                <span>⑥ 口吻细节</span>
+                <select id="setTone">
+                  <option value="sweet">甜一点、会撩但不越界</option>
+                  <option value="natural">自然口语＋温柔调侃</option>
+                  <option value="gentle">稳重体贴</option>
+                  <option value="lively">活泼直爽</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>⑦ 创造性 <b id="tempValue">0.70</b></span>
+                <input id="setTemperature" type="range" min="0" max="1.2" step="0.05" value="0.7" />
+              </label>
+              <label class="field">
+                <span>⑧ 最大 token</span>
+                <select id="setMaxTokens">
+                  <option value="160">160 极简</option>
+                  <option value="320">320 简短</option>
+                  <option value="600">600 适中</option>
+                  <option value="1200">1200 不设限</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div class="adv-group">
+            <h3>三、深度思考与速度（9–12）</h3>
+            <div class="voice-grid">
+              <label class="field grow">
+                <span>⑨ 深度思考模式</span>
+                <select id="setDeepMode">
+                  <option value="auto">手动开关＋自动识别复杂问题</option>
+                  <option value="on">始终开启</option>
+                  <option value="off">始终关闭</option>
+                </select>
+              </label>
+              <label class="field grow">
+                <span>⑩ 推理过程展示</span>
+                <select id="setReasoning">
+                  <option value="collapsible">可折叠卡片</option>
+                  <option value="hidden">不显示过程</option>
+                  <option value="duration">只显示耗时</option>
+                  <option value="expanded">默认展开</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>⑪ 竞速窗口 <b id="graceValue">800</b>ms</span>
+                <input id="setGrace" type="range" min="150" max="1500" step="50" value="800" />
+              </label>
+              <label class="field">
+                <span>⑫ 线路超时 <b id="timeoutValue">20</b>s</span>
+                <input id="setTimeoutRange" type="range" min="5" max="45" step="1" value="20" />
+              </label>
+            </div>
+          </div>
+
+          <div class="adv-group">
+            <h3>四、识别与朗读行为（13–16）</h3>
+            <div class="voice-grid">
+              <label class="field grow">
+                <span>⑬ 语音识别方式</span>
+                <select id="setSttMode">
+                  <option value="browser">浏览器免费优先</option>
+                  <option value="server">云端 Whisper 优先</option>
+                </select>
+              </label>
+              <label class="field grow">
+                <span>⑭ 默认语言</span>
+                <select id="setLang">
+                  <option value="zh-CN">固定中文</option>
+                  <option value="en-US">English</option>
+                </select>
+              </label>
+              <label class="field grow">
+                <span>⑮ 朗读触发</span>
+                <select id="setSpeakMode">
+                  <option value="stream">逐句边生成边读</option>
+                  <option value="full">全文生成完再读</option>
+                  <option value="off">不自动朗读</option>
+                  <option value="full-deep">仅深度思考时全文读</option>
+                </select>
+              </label>
+              <label class="switch" title="允许说话时点麦克风立刻打断朗读">
+                <input type="checkbox" id="setInterrupt" checked />
+                <span class="track" aria-hidden="true"></span>
+                <span class="switch-text">⑯ 允许打断朗读</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="adv-group">
+            <h3>五、上下文、音量与界面（17–20）</h3>
+            <div class="voice-grid">
+              <label class="field">
+                <span>⑰ 历史条数 <b id="historyValue">12</b></span>
+                <input id="setHistory" type="range" min="2" max="16" step="2" value="12" />
+              </label>
+              <label class="field">
+                <span>⑱ 音量 <b id="volumeValue">0.80</b></span>
+                <input id="setVolume" type="range" min="0" max="1" step="0.05" value="0.8" />
+              </label>
+              <label class="field grow">
+                <span>⑲ 界面信息</span>
+                <select id="setInfoLevel">
+                  <option value="standard">状态＋线路＋耗时</option>
+                  <option value="minimal">只显示状态</option>
+                  <option value="debug">状态＋线路＋耗时＋候选对比</option>
+                  <option value="none">极简无提示</option>
+                </select>
+              </label>
+              <label class="field grow">
+                <span>⑳ 开场问候</span>
+                <select id="setGreeting">
+                  <option value="sweet">甜俏皮开场</option>
+                  <option value="brief">简短利落</option>
+                  <option value="warm">温柔体贴</option>
+                  <option value="none">不需要问候</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div class="adv-actions">
+            <button class="ghost" id="applySettings" type="button">保存并应用</button>
+            <button class="ghost" id="resetSettings" type="button">恢复推荐默认</button>
+          </div>
         </div>
       </details>
 
