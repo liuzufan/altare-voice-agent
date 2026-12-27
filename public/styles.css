@@ -261,6 +261,54 @@ button {
   gap: 10px;
 }
 
+.voice-settings {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.voice-settings summary {
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.voice-settings summary::-webkit-details-marker {
+  display: none;
+}
+
+.voice-settings summary::before {
+  content: "▸ ";
+}
+
+.voice-settings[open] summary::before {
+  content: "▾ ";
+}
+
+.voice-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.voice-grid .field b {
+  font-weight: 500;
+  color: var(--text);
+}
+
+.voice-grid input[type="range"] {
+  width: 120px;
+  height: 36px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 .access[hidden] {
   display: none;
 }

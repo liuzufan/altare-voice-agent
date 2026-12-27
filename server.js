@@ -20,6 +20,16 @@ const DEEP_MAX_TOKENS = Number(process.env.DEEP_MAX_TOKENS || 1200);
 const ROUTE_TIMEOUT_MS = Number(process.env.ROUTE_TIMEOUT_MS || 20000);
 const DEEP_SYSTEM_HINT =
   process.env.DEEP_SYSTEM_HINT || '请先进行充分的逐步推理，再给出最终答案；最终回答仍然保持简短、口语化，适合朗读。';
+const TEMPERATURE = Number(process.env.TEMPERATURE || 0.7);
+
+const PERSONAS = {
+  warm: '你的名字叫「小艾」。性格设定：温柔体贴、耐心亲切，像一位可靠的朋友；可以自然地用一点语气词，但不要说教。',
+  brisk: '你的名字叫「小艾」。性格设定：干脆利落、效率优先，直接给结论和下一步，不寒暄、不废话。',
+  witty: '你的名字叫「小艾」。性格设定：幽默风趣、机灵俏皮，可以适度开个小玩笑，但正事必须答准，不油腻。',
+  mentor: '你的名字叫「小艾」。性格设定：沉稳博学、循循善诱，先给结论，再用一句通俗的话解释原因。',
+};
+const PERSONA_NAMES = { warm: '温柔体贴', brisk: '干脆利落', witty: '幽默风趣', mentor: '沉稳博学' };
+const DEFAULT_PERSONA = PERSONAS[process.env.DEFAULT_PERSONA] ? process.env.DEFAULT_PERSONA : 'warm';
 
 // 竞速（hedged racing）参数
 const RACE_GRACE_MS = Number(process.env.RACE_GRACE_MS || 500); // 质量等待窗口 Δ：快模型首字后，最多再等高质量模型多久
@@ -242,6 +252,7 @@ function buildUpstreamBody(route, messages, deep) {
     model: route.model,
     messages,
     stream: true,
+    temperature: TEMPERATURE,
     max_tokens: deep ? DEEP_MAX_TOKENS : MAX_TOKENS,
     ...(extra || {}),
   });
@@ -679,7 +690,8 @@ async function handleChat(req, res) {
   }
 
   const deep = payload?.deepThink === true;
-  const systemPrompt = deep ? `${SYSTEM_PROMPT}\n${DEEP_SYSTEM_HINT}` : SYSTEM_PROMPT;
+  const personaKey = typeof payload?.persona === 'string' && PERSONAS[payload.persona] ? payload.persona : DEFAULT_PERSONA;
+  const systemPrompt = [SYSTEM_PROMPT, PERSONAS[personaKey], deep ? DEEP_SYSTEM_HINT : ''].filter(Boolean).join('\n');
   const messages = [{ role: 'system', content: systemPrompt }, ...history];
   const startedAt = Date.now();
   const { race, fallback } = pickRouteSet(deep);
@@ -821,6 +833,9 @@ const server = http.createServer(async (req, res) => {
         maxTokens: DEEP_MAX_TOKENS,
         routes: deepRoutes.map((r) => ({ name: r.name, model: r.model, tier: r.tier, race: Boolean(r.race) })),
       },
+      personas: Object.entries(PERSONAS).map(([key, prompt]) => ({ key, name: PERSONA_NAMES[key], prompt })),
+      defaultPersona: DEFAULT_PERSONA,
+      temperature: TEMPERATURE,
       sttModel: STT ? STT.model : '',
       ttsModel: TTS_MODEL,
       ttsVoice: TTS_VOICE,

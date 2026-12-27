@@ -80,7 +80,19 @@
 - 开关状态保存在浏览器 `localStorage`；若没有任何线路配置 `deepBody`，开关自动禁用并提示
 - 建议给每条线路都配 `deepBody`：智谱 `{"thinking":{"type":"enabled"}}`、NVIDIA `{"chat_template_kwargs":{"enable_thinking":true}}`、Groq `{"reasoning_effort":"high"}`
 
-## 四、其他响应速度优化
+## 四、声音与性格微调
+
+| 可调项 | 位置 | 说明 |
+| --- | --- | --- |
+| 性格（人设） | 界面「性格」下拉 | `warm` 温柔体贴（默认，名字叫「小艾」）/ `brisk` 干脆利落 / `witty` 幽默风趣 / `mentor` 沉稳博学；请求体 `persona` 字段，服务端校验后追加到系统提示，非法值回退默认 |
+| 采样温度 | 环境变量 `TEMPERATURE` | 默认 0.7；越高回答越活泼，越低越稳定 |
+| 音色 | 界面「声音设置 → 音色」 | 列出浏览器全部 `speechSynthesis` 声音，按当前语言排序；选「自动」则按语言匹配 |
+| 语速 | 界面「声音设置 → 语速」 | 0.70–1.40，默认 1.00 |
+| 音调 | 界面「声音设置 → 音调」 | 0.80–1.25，默认 1.00 |
+
+性格、音色、语速、音调、深度思考开关全部保存在浏览器 `localStorage`，刷新后保留；点「恢复默认」一键还原声音设置。
+
+## 五、其他响应速度优化
 
 | 优化 | 做法 |
 | --- | --- |
@@ -91,7 +103,7 @@
 | 流式上游 | 所有线路 `stream:true`，服务端解析 SSE 后以统一格式转发 |
 | 连接复用 | Node 内置 fetch（undici）自动复用 TLS 连接 |
 
-## 五、环境变量
+## 六、环境变量
 
 完整示例见 `.env.example`：
 
@@ -102,11 +114,13 @@
 | `RACE_GRACE_MS` / `RACE_TIMEOUT_MS` / `RACE_MAX` | 否 | 竞速阈值，默认 500 / 10000 / 3 |
 | `ROUTE_TIMEOUT_MS` / `MAX_TOKENS` | 否 | 默认 20000 / 320 |
 | `DEEP_MAX_TOKENS` / `DEEP_SYSTEM_HINT` | 否 | 深度思考模式最大 token（默认 1200）与附加系统提示 |
+| `TEMPERATURE` | 否 | 采样温度，默认 0.7 |
+| `DEFAULT_PERSONA` | 否 | 默认性格：`warm` 温柔体贴 / `brisk` 干脆利落 / `witty` 幽默风趣 / `mentor` 沉稳博学，默认 `warm` |
 | `STT_BASE_URL` / `STT_API_KEY` / `STT_MODEL` | 否 | 云端语音识别（如 Groq Whisper），不填用浏览器识别 |
 | `ALTARE_API_KEY` | 否 | 仅用于 Aura 英文朗读 `/api/tts` |
 | `SYSTEM_PROMPT` | 否 | 自定义人设与说话风格 |
 
-## 六、目录与接口
+## 七、目录与接口
 
 ```
 voice-agent/
@@ -120,7 +134,7 @@ voice-agent/
 - `POST /api/chat` → SSE：先发 `voice_route/voice_race` 元数据，再发统一格式的 `choices[0].delta.content`，最后 `[DONE]`
 - 每个 IP 每分钟最多 60 次 API 请求
 
-## 七、本地运行与部署
+## 八、本地运行与部署
 
 ```bash
 cd voice-agent
