@@ -140,6 +140,7 @@
 ## 七、自然音色与 ESP32 小机器人
 
 - **免费开源 AI 语音（Kokoro-82M，Apache 2.0）**：`/api/tts` 默认本地离线运行 Kokoro-82M ONNX 模型，CPU 约 1 秒出一句，24kHz 自然中文；提供 3 款女声（晓晓/晓伊/晓妮）+ 2 款男声（云希/云扬），网页顶部「女声/男声」一键切换，也可在「④ 音色」细选并试听。首次运行需 `pip install kokoro-onnx soundfile "misaki[zh]"` 并把模型放到 `models/`（见 `tools/setup-kokoro.mjs`）；模型缺失时自动回退在线中文 TTS。
+- **声音克隆（离线试听，F5-TTS 开源 MIT）**：提供 15–30 秒干净人声 + 对应原文，运行 `python clone_voice.py --ref 录音.wav --ref-text "录音原文" --text "要念的话" --out cloned.wav` 即可零样本克隆本人声音；CPU 每句约 20–40 秒，适合离线生成，实时对话仍需 GPU。模型下载见 `tools/setup-f5tts.mjs`（约 2.6GB）。
 - **ESP32 机器人接口**：`POST /api/robot/turn` 一次完成「录音转写 → 竞速对话 → 动作指令 → 语音合成」，返回 `{text, reply, action, audioUrl, ttsEngine, route}`；`GET /api/robot/audio/:id` 返回 MP3（5 分钟有效）。支持 `multipart/form-data` 音频或 `application/json` 的 `text` 字段，可带 `settings` 覆盖 20 项设定。访问码也支持 `?code=` 查询参数，方便 ESP32 播放库直接拉流。
 - 完整采购清单、接线表、固件与烧录步骤见 `esp32/README.md`。
 
