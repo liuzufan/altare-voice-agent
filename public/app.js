@@ -16,6 +16,7 @@ const els = {
   hint: $('hint'),
   badge: $('modelBadge'),
   toast: $('toast'),
+  deepThink: $('deepThink'),
 };
 
 const SpeechRecognitionImpl = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -27,6 +28,7 @@ const state = {
   phase: 'idle',
   generating: false,
   speakAborted: false,
+  deepThink: false,
   messages: [],
   recognition: null,
   recorder: null,
@@ -67,7 +69,7 @@ function setPhase(phase) {
 
   if (phase === 'idle') els.status.textContent = '点击麦克风开始说话';
   if (phase === 'listening') els.status.textContent = state.mode === 'browser' ? '正在聆听…' : '正在录音…再点一次结束';
-  if (phase === 'thinking') els.status.textContent = '正在思考…';
+  if (phase === 'thinking') els.status.textContent = state.deepThink ? '深度思考中…（先推理再回答，稍等几秒）' : '正在思考…';
   if (phase === 'speaking') els.status.textContent = '正在朗读…（点击麦克风可打断）';
 }
 
@@ -416,13 +418,49 @@ async function askLlm() {
   let full = '';
   let ttsBuffer = '';
   let raceMeta = null;
+  let thinkEl = null;
+  let thinkBody = null;
+  let thinkStartAt = 0;
+
+  const ensureThink = () => {
+    if (thinkEl) return;
+    thinkStartAt = Date.now();
+    thinkEl = document.createElement('details');
+    thinkEl.className = 'think';
+    thinkEl.open = true;
+    const summary = document.createElement('summary');
+    summary.textContent = '深度思考中…';
+    thinkBody = document.createElement('div');
+    thinkBody.className = 'think-body';
+    thinkEl.appendChild(summary);
+    thinkEl.appendChild(thinkBody);
+    els.log.insertBefore(thinkEl, bubble);
+  };
+  const setReasoning = (text) => {
+    if (!text) return;
+    ensureThink();
+    thinkBody.textContent = text;
+    scrollLog();
+  };
+  const appendReasoning = (text) => {
+    if (!text) return;
+    ensureThink();
+    thinkBody.textContent += text;
+    scrollLog();
+  };
+  const finishThink = () => {
+    if (!thinkEl) return;
+    const seconds = ((Date.now() - thinkStartAt) / 1000).toFixed(1);
+    thinkEl.open = false;
+    thinkEl.querySelector('summary').textContent = `深度思考过程 · ${seconds}s（点击展开）`;
+  };
 
   try {
     const history = state.messages.slice(-8);
     const res = await api('/api/chat', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ messages: history }),
+      body: JSON.stringify({ messages: history, deepThink: state.deepThink }),
     });
     if (!res.ok) throw new Error(await readError(res));
     if (!res.body) throw new Error('浏览器不支持流式响应');
@@ -454,8 +492,20 @@ async function askLlm() {
             }
             continue;
           }
-          const delta = chunk.choices?.[0]?.delta?.content || chunk.choices?.[0]?.message?.content || '';
+          if (typeof chunk.voice_reasoning_full === 'string') {
+            setReasoning(chunk.voice_reasoning_full);
+            continue;
+          }
+          if (typeof chunk.voice_reasoning === 'string') {
+            appendReasoning(chunk.voice_reasoning);
+            continue;
+          }
+          const deltaObj = chunk.choices?.[0]?.delta || {};
+          const rawReasoning = deltaObj.reasoning_content || deltaObj.reasoning || '';
+          if (rawReasoning) appendReasoning(rawReasoning);
+          const delta = deltaObj.content || chunk.choices?.[0]?.message?.content || '';
           if (delta) {
+            if (thinkEl && thinkEl.open) finishThink();
             full += delta;
             bubble.textContent = full;
             scrollLog();
@@ -473,6 +523,7 @@ async function askLlm() {
     }
 
     bubble.classList.remove('pending');
+    finishThink();
     if (!full.trim()) {
       bubble.textContent = '（模型没有返回内容）';
       state.generating = false;
@@ -486,6 +537,7 @@ async function askLlm() {
     state.generating = false;
     if (!speech.playing && speech.queue.length === 0 && state.phase === 'speaking') setPhase('idle');
   } catch (err) {
+    finishThink();
     bubble.remove();
     addBubble('error', err.message || '请求失败，请稍后重试');
     toast(err.message || '请求失败，请稍后重试');
@@ -513,10 +565,11 @@ function toggleOrb() {
 }
 
 function updateHint() {
-  els.hint.textContent =
+  const base =
     state.mode === 'browser'
       ? '语音识别与朗读在浏览器内完成，推荐 Chrome / Edge；对话并发请求多条线路竞速，质量优先、慢超阈值自动用更快模型。'
       : '识别使用云端 Whisper，中文回复自动改用浏览器朗读；对话并发请求多条线路竞速，质量优先、慢超阈值自动用更快模型。';
+  els.hint.textContent = `${base}${state.deepThink ? ' 深度思考已开启：先推理再回答，响应会慢几秒。' : ''}`;
 }
 
 async function init() {
@@ -545,6 +598,16 @@ async function init() {
     els.badge.title = routes.map((r, i) => `${i === 0 ? '主力' : `备用${i}`}：${r.name}（${r.model} @ ${r.host}）`).join('\n');
   } else {
     els.badge.textContent = '未配置模型线路';
+  }
+
+  const deepCfg = state.config.deep || { available: false, routes: [], maxTokens: 1200 };
+  state.deepThink = Boolean(deepCfg.available) && localStorage.getItem('deepThink') === '1';
+  els.deepThink.checked = state.deepThink;
+  if (!deepCfg.available) {
+    els.deepThink.disabled = true;
+    els.deepThink.parentElement.title = '当前线路未配置 deepBody，无法开启深度思考';
+  } else {
+    els.deepThink.parentElement.title = `深度思考线路：${(deepCfg.routes || []).map((r) => r.model).join('、')}（最多 ${deepCfg.maxTokens} token）`;
   }
 
   if (!state.config.serverStt) {
@@ -600,6 +663,13 @@ async function init() {
       if (state.mode === 'browser') stopBrowserRecognition();
       else stopServerRecording();
     }
+  });
+
+  els.deepThink.addEventListener('change', () => {
+    state.deepThink = els.deepThink.checked;
+    localStorage.setItem('deepThink', state.deepThink ? '1' : '0');
+    toast(state.deepThink ? '已开启深度思考：先推理再回答，会慢几秒' : '已关闭深度思考：恢复极速竞速');
+    updateHint();
   });
 
   els.textForm.addEventListener('submit', (event) => {

@@ -16,7 +16,10 @@ const TTS_MODEL = process.env.TTS_MODEL || 'aura-2-en';
 const TTS_VOICE = process.env.TTS_VOICE || 'luna';
 const ACCESS_CODE = process.env.ACCESS_CODE || '';
 const MAX_TOKENS = Number(process.env.MAX_TOKENS || 320);
+const DEEP_MAX_TOKENS = Number(process.env.DEEP_MAX_TOKENS || 1200);
 const ROUTE_TIMEOUT_MS = Number(process.env.ROUTE_TIMEOUT_MS || 20000);
+const DEEP_SYSTEM_HINT =
+  process.env.DEEP_SYSTEM_HINT || '请先进行充分的逐步推理，再给出最终答案；最终回答仍然保持简短、口语化，适合朗读。';
 
 // 竞速（hedged racing）参数
 const RACE_GRACE_MS = Number(process.env.RACE_GRACE_MS || 500); // 质量等待窗口 Δ：快模型首字后，最多再等高质量模型多久
@@ -61,6 +64,7 @@ function normalizeRoute(raw, index) {
     tier: Number.isFinite(tier) && tier > 0 ? tier : null, // 数字越小档次越高
     race: raw.race === true ? true : raw.race === false ? false : null, // true 参与并发竞速，false 仅作顺序兜底
     extraBody: raw.extraBody && typeof raw.extraBody === 'object' ? raw.extraBody : null,
+    deepBody: raw.deepBody && typeof raw.deepBody === 'object' ? raw.deepBody : null, // 深度思考模式下叠加/覆盖 extraBody
     headers: raw.headers && typeof raw.headers === 'object' ? raw.headers : null,
     order: index,
   };
@@ -94,6 +98,7 @@ function loadRoutes() {
       tier: 1,
       race: true,
       extraBody: null,
+      deepBody: null,
       headers: null,
       order: 0,
     });
@@ -216,14 +221,44 @@ function sseData(obj) {
   return `data: ${JSON.stringify(obj)}\n\n`;
 }
 
-function buildUpstreamBody(route, messages) {
+function mergeExtra(base, extra) {
+  if (!base) return extra || null;
+  if (!extra) return base;
+  const out = { ...base };
+  for (const [key, value] of Object.entries(extra)) {
+    const prev = out[key];
+    if (value && typeof value === 'object' && !Array.isArray(value) && prev && typeof prev === 'object' && !Array.isArray(prev)) {
+      out[key] = { ...prev, ...value };
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+function buildUpstreamBody(route, messages, deep) {
+  const extra = deep && route.deepBody ? mergeExtra(route.extraBody, route.deepBody) : route.extraBody;
   return JSON.stringify({
     model: route.model,
     messages,
     stream: true,
-    max_tokens: MAX_TOKENS,
-    ...(route.extraBody || {}),
+    max_tokens: deep ? DEEP_MAX_TOKENS : MAX_TOKENS,
+    ...(extra || {}),
   });
+}
+
+function pickRouteSet(deep) {
+  let pool = ROUTES;
+  if (deep) {
+    const capable = ROUTES.filter((r) => r.deepBody);
+    if (capable.length > 0) pool = capable;
+  }
+  const race = pool
+    .filter((r) => r.race)
+    .sort((a, b) => a.tier - b.tier || a.order - b.order)
+    .slice(0, RACE_MAX);
+  const fallback = pool.filter((r) => !race.includes(r)).sort((a, b) => a.tier - b.tier || a.order - b.order);
+  return { race, fallback };
 }
 
 function upstreamHeaders(route) {
@@ -237,7 +272,7 @@ function upstreamHeaders(route) {
 /* ------------------------------------------------------------------ */
 /* 顺序兜底：竞速线路全部失败后，按 tier 从小到大逐条尝试               */
 /* ------------------------------------------------------------------ */
-async function runSequential(res, routes, messages, startedAt, failures, pre) {
+async function runSequential(res, routes, messages, startedAt, failures, pre, deep = false) {
   let headersSent = Boolean(pre?.headersSent);
 
   for (const route of routes) {
@@ -248,7 +283,7 @@ async function runSequential(res, routes, messages, startedAt, failures, pre) {
       upstream = await fetch(`${route.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: upstreamHeaders(route),
-        body: buildUpstreamBody(route, messages),
+        body: buildUpstreamBody(route, messages, deep),
         signal: controller.signal,
       });
     } catch (err) {
@@ -282,6 +317,7 @@ async function runSequential(res, routes, messages, startedAt, failures, pre) {
       voice_fallback: true,
       voice_race: {
         reason: 'fallback',
+        deep: Boolean(deep),
         graceMs: RACE_GRACE_MS,
         timeoutMs: RACE_TIMEOUT_MS,
         gapMs: null,
@@ -324,14 +360,18 @@ async function runSequential(res, routes, messages, startedAt, failures, pre) {
 /* ------------------------------------------------------------------ */
 /* 并发竞速：同时请求多条线路，按「质量优先 + 延迟阈值」选出胜者        */
 /* ------------------------------------------------------------------ */
-async function runRace(res, messages, startedAt, initialFailures) {
+async function runRace(res, messages, startedAt, initialFailures, opts) {
   const failures = [...initialFailures];
-  const topTier = Math.min(...RACE_ROUTES.map((r) => r.tier));
-  const lanes = RACE_ROUTES.map((route) => ({
+  const raceRoutes = opts.raceRoutes;
+  const fallbackRoutes = opts.fallbackRoutes;
+  const deep = Boolean(opts.deep);
+  const topTier = Math.min(...raceRoutes.map((r) => r.tier));
+  const lanes = raceRoutes.map((route) => ({
     route,
     status: 'pending', // pending | streaming | done | empty | error | aborted
     content: '',
     chunks: [],
+    reasoning: '',
     firstTokenAt: 0,
     error: null,
     controller: null,
@@ -375,6 +415,7 @@ async function runRace(res, messages, startedAt, initialFailures) {
   function summary(reason, winner, gapMs) {
     return {
       reason,
+      deep,
       graceMs: RACE_GRACE_MS,
       timeoutMs: RACE_TIMEOUT_MS,
       gapMs: gapMs ?? null,
@@ -422,6 +463,7 @@ async function runRace(res, messages, startedAt, initialFailures) {
         voice_race: race,
       }),
     );
+    if (lane.reasoning) res.write(sseData({ voice_reasoning_full: lane.reasoning }));
     for (const chunk of lane.chunks) {
       res.write(sseData({ choices: [{ delta: { content: chunk } }] }));
     }
@@ -442,7 +484,7 @@ async function runRace(res, messages, startedAt, initialFailures) {
     clearTimeout(raceTimer);
     lanes.forEach(abortLane);
     const raceFailures = lanes.map((l) => `${l.route.name}: ${l.error || '未返回内容'}`);
-    runSequential(res, FALLBACK_ROUTES, messages, startedAt, [...failures, ...raceFailures], { headersSent: false, lanes });
+    runSequential(res, fallbackRoutes, messages, startedAt, [...failures, ...raceFailures], { headersSent: false, lanes }, deep);
   }
 
   function onTopQualityArrived() {
@@ -473,6 +515,12 @@ async function runRace(res, messages, startedAt, initialFailures) {
       return;
     }
     if (allResolved()) startFallback();
+  }
+
+  function onLaneReasoning(lane, text) {
+    if (lane.status === 'aborted') return;
+    lane.reasoning += text;
+    if (finished && committed === lane) res.write(sseData({ voice_reasoning: text }));
   }
 
   function onLaneDelta(lane, delta) {
@@ -551,7 +599,7 @@ async function runRace(res, messages, startedAt, initialFailures) {
       const upstream = await fetch(`${route.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: upstreamHeaders(route),
-        body: buildUpstreamBody(route, messages),
+        body: buildUpstreamBody(route, messages, deep),
         signal: controller.signal,
       });
       clearTimeout(timer);
@@ -581,8 +629,11 @@ async function runRace(res, messages, startedAt, initialFailures) {
             continue;
           }
           const choice = json.choices?.[0];
-          const delta = choice?.delta?.content ?? choice?.message?.content ?? '';
-          if (typeof delta === 'string' && delta) onLaneDelta(lane, delta);
+          const delta = choice?.delta || {};
+          const reasoningDelta = delta.reasoning_content ?? delta.reasoning ?? '';
+          if (typeof reasoningDelta === 'string' && reasoningDelta) onLaneReasoning(lane, reasoningDelta);
+          const contentDelta = delta.content ?? choice?.message?.content ?? '';
+          if (typeof contentDelta === 'string' && contentDelta) onLaneDelta(lane, contentDelta);
         }
       }
       onLaneDone(lane);
@@ -627,13 +678,17 @@ async function handleChat(req, res) {
     return sendJson(res, 400, { error: '至少需要一条用户消息' });
   }
 
-  const messages = [{ role: 'system', content: SYSTEM_PROMPT }, ...history];
+  const deep = payload?.deepThink === true;
+  const systemPrompt = deep ? `${SYSTEM_PROMPT}\n${DEEP_SYSTEM_HINT}` : SYSTEM_PROMPT;
+  const messages = [{ role: 'system', content: systemPrompt }, ...history];
   const startedAt = Date.now();
+  const { race, fallback } = pickRouteSet(deep);
 
-  if (RACE_ROUTES.length >= 2) {
-    return runRace(res, messages, startedAt, []);
+  if (race.length >= 2) {
+    return runRace(res, messages, startedAt, [], { raceRoutes: race, fallbackRoutes: fallback, deep });
   }
-  return runSequential(res, ROUTES.slice().sort((a, b) => a.tier - b.tier || a.order - b.order), messages, startedAt, [], null);
+  const sequential = [...race, ...fallback].sort((a, b) => a.tier - b.tier || a.order - b.order);
+  return runSequential(res, sequential, messages, startedAt, [], null, deep);
 }
 
 async function handleStt(req, res) {
@@ -746,18 +801,25 @@ const server = http.createServer(async (req, res) => {
       routes: ROUTES.length,
       race: RACE_ROUTES.map((r) => r.model),
       fallback: FALLBACK_ROUTES.map((r) => r.model),
+      deepRoutes: ROUTES.filter((r) => r.deepBody).map((r) => r.model),
       stt: Boolean(STT),
     });
   }
 
   if (req.method === 'GET' && route === '/api/config') {
+    const deepRoutes = ROUTES.filter((r) => r.deepBody);
     return sendJson(res, 200, {
-      routes: ROUTES.map((r) => ({ name: r.name, model: r.model, host: safeHost(r.baseUrl), tier: r.tier, race: Boolean(r.race) })),
+      routes: ROUTES.map((r) => ({ name: r.name, model: r.model, host: safeHost(r.baseUrl), tier: r.tier, race: Boolean(r.race), deep: Boolean(r.deepBody) })),
       race: {
         graceMs: RACE_GRACE_MS,
         timeoutMs: RACE_TIMEOUT_MS,
         lanes: RACE_ROUTES.map((r) => ({ name: r.name, model: r.model, tier: r.tier })),
         fallbacks: FALLBACK_ROUTES.map((r) => ({ name: r.name, model: r.model, tier: r.tier })),
+      },
+      deep: {
+        available: deepRoutes.length > 0,
+        maxTokens: DEEP_MAX_TOKENS,
+        routes: deepRoutes.map((r) => ({ name: r.name, model: r.model, tier: r.tier, race: Boolean(r.race) })),
       },
       sttModel: STT ? STT.model : '',
       ttsModel: TTS_MODEL,

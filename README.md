@@ -21,7 +21,7 @@
 | 竞速 2（快） | NVIDIA `nvidia/nemotron-3.5-super-vl-120b-a12b` | 2 | true | 实测响应头 463ms、首字 640ms，中文自然；40 RPM、约 10,000 次/天 |
 | 竞速 3（快） | NVIDIA `qwen/qwen4-35b-a3b` | 2 | true | 实测首字 833ms，中文好 |
 | 兜底 1 | NVIDIA `nvidia/nemotron-3.5-lightning-30b-a3b` | 3 | false | 实测首字 747ms，轻量 |
-| 兜底 2 | Groq `qwen/qwen3.8-27b` | 4 | false | 10 RPM / 100 次/天 |
+| 兜底 2 | Groq `openai/gpt-oss-120b` | 4 | false | 10 RPM / 100 次/天；`reasoning_effort` low / high |
 
 > **NVIDIA 实测结论（2026-12-27）**：
 > - `nvidia/nemotron-3.5-super-vl-120b-a12b`、`qwen/qwen4-35b-a3b`、`nvidia/nemotron-3.5-lightning-30b-a3b` 可用；**都必须加 `extraBody: {"chat_template_kwargs":{"enable_thinking":false}}`**，否则 200 token 全花在 `reasoning_content` 上、`content` 为空（应用会当空响应处理）。
@@ -59,7 +59,28 @@
 - 每次回答通过 SSE 返回 `voice_race` 元数据：`reason`、`winner`（模型、tier、ttftMs）、`gapMs`、`candidates`（每条线路的状态、TTFT、错误）
 - 前端在回答气泡下方显示一行小字，例如：`NVIDIA GLM-5.3-Flash · 首字 0.62s · 比快模型慢 210ms（≤ 500ms，质量优先） · 其他：glm-4.7-flash 0.41s`
 
-## 三、其他响应速度优化
+## 三、深度思考模式（界面开关「深度思考」）
+
+开启后，请求体带 `deepThink: true`，服务端按以下规则切换到推理模式：
+
+| 项目 | 普通模式 | 深度思考模式 |
+| --- | --- | --- |
+| 线路范围 | 全部线路 | **只用配置了 `deepBody` 的线路**（没有则退回全部线路） |
+| 请求参数 | `extraBody`（如 `thinking: disabled`、`enable_thinking: false`） | `deepBody` 叠加/覆盖 `extraBody`（如 `thinking: enabled`、`enable_thinking: true`、`reasoning_effort: high`） |
+| 最大输出 | `MAX_TOKENS`（默认 320） | `DEEP_MAX_TOKENS`（默认 1200，含推理 token） |
+| 系统提示 | `SYSTEM_PROMPT` | `SYSTEM_PROMPT` + `DEEP_SYSTEM_HINT`（先充分推理，最终回答仍简短口语化） |
+| 竞速/降级规则 | 不变（tier 优先 + Δ=500ms 窗口） | **完全相同的规则**，只是 TTFT 仍按第一个 `delta.content` 计，推理 token 不计入首字 |
+| 推理内容展示 | 无 | `reasoning_content` / `reasoning` 单独以 `voice_reasoning_full`、`voice_reasoning` 事件下发；前端在回答上方显示可折叠的「深度思考过程 · X.Xs」，**不朗读推理过程**，只朗读最终回答 |
+| 前端状态 | 「正在思考…」 | 「深度思考中…（先推理再回答，稍等几秒）」 |
+
+说明：
+
+- 推理内容在提交前按线路各自缓存，胜者确定后先补发胜者的完整推理，再实时转发后续推理与正文，不会混入失败线路的思考
+- 若深度思考线路全部失败，仍会按 tier 顺序走 `deepBody` 兜底线路；全部失败返回 502
+- 开关状态保存在浏览器 `localStorage`；若没有任何线路配置 `deepBody`，开关自动禁用并提示
+- 建议给每条线路都配 `deepBody`：智谱 `{"thinking":{"type":"enabled"}}`、NVIDIA `{"chat_template_kwargs":{"enable_thinking":true}}`、Groq `{"reasoning_effort":"high"}`
+
+## 四、其他响应速度优化
 
 | 优化 | 做法 |
 | --- | --- |
@@ -70,21 +91,22 @@
 | 流式上游 | 所有线路 `stream:true`，服务端解析 SSE 后以统一格式转发 |
 | 连接复用 | Node 内置 fetch（undici）自动复用 TLS 连接 |
 
-## 四、环境变量
+## 五、环境变量
 
 完整示例见 `.env.example`：
 
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
-| `LLM_ROUTES` | 是 | JSON 数组，每项 `{name, baseUrl, apiKey, model, tier, race, extraBody?, headers?}` |
+| `LLM_ROUTES` | 是 | JSON 数组，每项 `{name, baseUrl, apiKey, model, tier, race, extraBody?, deepBody?, headers?}` |
 | `ACCESS_CODE` | 建议 | 访问码，防止公开链接被刷 |
 | `RACE_GRACE_MS` / `RACE_TIMEOUT_MS` / `RACE_MAX` | 否 | 竞速阈值，默认 500 / 10000 / 3 |
 | `ROUTE_TIMEOUT_MS` / `MAX_TOKENS` | 否 | 默认 20000 / 320 |
+| `DEEP_MAX_TOKENS` / `DEEP_SYSTEM_HINT` | 否 | 深度思考模式最大 token（默认 1200）与附加系统提示 |
 | `STT_BASE_URL` / `STT_API_KEY` / `STT_MODEL` | 否 | 云端语音识别（如 Groq Whisper），不填用浏览器识别 |
 | `ALTARE_API_KEY` | 否 | 仅用于 Aura 英文朗读 `/api/tts` |
 | `SYSTEM_PROMPT` | 否 | 自定义人设与说话风格 |
 
-## 五、目录与接口
+## 六、目录与接口
 
 ```
 voice-agent/
@@ -98,7 +120,7 @@ voice-agent/
 - `POST /api/chat` → SSE：先发 `voice_route/voice_race` 元数据，再发统一格式的 `choices[0].delta.content`，最后 `[DONE]`
 - 每个 IP 每分钟最多 60 次 API 请求
 
-## 六、本地运行与部署
+## 七、本地运行与部署
 
 ```bash
 cd voice-agent
