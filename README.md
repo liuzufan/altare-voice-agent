@@ -1,59 +1,72 @@
-# 语音助手（Altare 语音对话智能体）
+# 语音助手（Altare 语音对话智能体 · 三线路 0 成本版）
 
 一个可直接部署在 Altare App Hosting 上的 AI 语音对话智能体：点一下麦克风说话，大模型流式回答，再自动朗读出来。零运行时依赖（只用 Node.js 内置模块），启动快、内存占用小，适合 4 GB 内存的免费档。
 
-## 功能
+## 三条 0 成本线路（主力 → 备用自动切换）
 
-- **语音输入**：浏览器语音识别（Chrome / Edge，免费）或 Altare AI Platform 的 Whisper 云端转写
-- **AI 对话**：服务端代理调用 Altare AI Platform（OpenAI 兼容接口），SSE 流式返回，支持多轮上下文（保留最近 12 条）
-- **语音输出**：浏览器 `speechSynthesis` 朗读（支持中文），或 Aura 云端英文合成
-- **兜底**：也可以直接打字提问；回答同时显示为文字气泡
-- **访问控制**：可选 `ACCESS_CODE`，防止公开链接被陌生人刷额度
-- **健康检查**：`GET /health` 返回 `{"status":"ok"}`，可用于 Altare 的健康检查路径
+对话按顺序尝试，某条线路报错、超时（默认 20 秒）或额度用尽（429）时，自动切到下一条；前端角标会显示实际回答的线路，切换到备用时会提示。
+
+| 顺序 | 线路 | 模型 | 免费额度 | 特点 |
+| --- | --- | --- | --- | --- |
+| 主力 | 智谱开放平台（国内直连） | `glm-4.7-flash` | 输入输出全免费、不限 token、并发 1 | 中文最好、无每日次数限制；已默认关闭深度思考以降低延迟 |
+| 备用 1 | Groq | `qwen/qwen3.8-27b` | 10 RPM / 100 次/天 / 8K TPM / 200K token/天 | LPU 硬件最快，适合短语音回复；每天 100 次够应急 |
+| 备用 2 | OpenRouter | `z-ai/glm-5.3:free` | 20 RPM / 50 次/天（UTC 0 点重置） | 免费版 GLM-5.3，1M 上下文，中文强 |
+
+语音部分默认全部走浏览器自带能力（Web Speech 识别 + `speechSynthesis` 朗读），**同样 0 成本**。可选配置 Groq Whisper 做云端识别（免费 10 RPM / 100 次/天 / 约 2 小时音频/天）。
+
+## 环境变量
+
+在 Altare 控制台应用的 **Deployments → Settings → Variables** 里设置（或用 `altr env set`），完整示例见 `.env.example`：
+
+| 变量 | 必填 | 说明 |
+| --- | --- | --- |
+| `LLM_ROUTES` | 是 | JSON 数组，按「主力 → 备用」顺序排列，每项 `{name, baseUrl, apiKey, model, extraBody?}` |
+| `ACCESS_CODE` | 建议 | 设置后访问页面需要输入访问码，防止公开链接被刷 |
+| `STT_BASE_URL` / `STT_API_KEY` / `STT_MODEL` | 否 | 云端语音识别（OpenAI 兼容，如 Groq Whisper）；不填则用浏览器识别 |
+| `SYSTEM_PROMPT` | 否 | 自定义人设与说话风格 |
+| `MAX_TOKENS` | 否 | 单次回答最大 token，默认 400 |
+| `ROUTE_TIMEOUT_MS` | 否 | 单条线路等待响应头的超时，默认 20000 |
+| `ALTARE_API_KEY` | 否 | 仅用于 Aura 英文朗读（`/api/tts`），不配则英文也走浏览器朗读 |
+
+`LLM_ROUTES` 示例（单行 JSON）：
+
+```json
+[{"name":"主力 · 智谱 GLM-4.7-Flash","baseUrl":"https://open.bigmodel.cn/api/paas/v4","apiKey":"智谱KEY","model":"glm-4.7-flash","extraBody":{"thinking":{"type":"disabled"}}},{"name":"备用1 · Groq Qwen3.8-27B","baseUrl":"https://api.groq.com/openai/v1","apiKey":"gsk_...","model":"qwen/qwen3.8-27b"},{"name":"备用2 · OpenRouter GLM-5.3 Free","baseUrl":"https://openrouter.ai/api/v1","apiKey":"sk-or-...","model":"z-ai/glm-5.3:free"}]
+```
 
 ## 目录
 
 ```
 voice-agent/
-├── server.js          # Node.js 服务：静态页面 + /api/chat /api/stt /api/tts /health
+├── server.js          # Node.js 服务：静态页面 + 多线路 /api/chat + /api/stt + /api/tts + /health
 ├── public/            # 前端页面（index.html / app.js / styles.css / favicon.svg）
 ├── package.json
 ├── Procfile           # web: node server.js
+├── .env.example       # 三条线路的环境变量模板
 └── README.md
 ```
 
-## 环境变量
+## 工作方式
 
-在 Altare 控制台应用的 **Deployments → Settings → Variables** 里设置（或用 `altr env set`）：
-
-| 变量 | 必填 | 说明 |
-| --- | --- | --- |
-| `ALTARE_API_KEY` | 是 | Altare AI Platform 密钥，`alt_inf_` 开头，在 platform.tryaltare.ai 创建 |
-| `LLM_MODEL` | 否 | 对话模型，默认 `glm-5.3-flash`（便宜、快） |
-| `SYSTEM_PROMPT` | 否 | 自定义人设与说话风格 |
-| `ACCESS_CODE` | 否 | 设置后访问页面需要输入访问码 |
-| `TTS_MODEL` / `TTS_VOICE` | 否 | 云端朗读模型与音色，默认 `aura-2-en` / `luna`（仅英文） |
-| `STT_MODEL` | 否 | 云端转写模型，默认 `whisper-large-v3-turbo` |
-| `MAX_TOKENS` | 否 | 单次回答最大 token，默认 400 |
-
-## 费用说明
-
-- 文本模型按 token 计费（例如 `glm-5.3-flash` 约 $0.08 / 百万输入 token、$0.30 / 百万输出 token），需要 Altare AI Platform 的 API 额度（最低 $5 起）或 Token Plan
-- Whisper 转写约 $0.000513 / 分钟；Aura 朗读约 $0.03 / 千字符，均从 API 额度扣除
-- 浏览器语音模式不消耗语音额度
+- `POST /api/chat`：校验请求 → 依次尝试 `LLM_ROUTES` 中的线路 → 第一条成功返回的线路以 SSE 流式转发给浏览器，并在流开头写入 `{"voice_route": "...", "voice_fallback": true/false}`；全部失败返回 502 与每条线路的失败原因
+- 流已开始后不再切换线路（避免重复输出）；只有「响应头到达前」的失败才触发切换
+- `GET /health`：`{"status":"ok","routes":3,"stt":false}`，可用作 Altare 健康检查路径
+- 每个 IP 每分钟最多 40 次 API 请求；历史只保留最近 12 条，单条最长 4000 字符
 
 ## 本地运行
 
 ```bash
 cd voice-agent
-ALTARE_API_KEY=alt_inf_xxx node server.js
+export ACCESS_CODE=1234
+export LLM_ROUTES='[{"name":"主力 · 智谱","baseUrl":"https://open.bigmodel.cn/api/paas/v4","apiKey":"你的KEY","model":"glm-4.7-flash","extraBody":{"thinking":{"type":"disabled"}}}]'
+node server.js
 # 打开 http://localhost:3000
 ```
 
 ## 部署到 Altare
 
 1. 把本目录推送到 GitHub 仓库
-2. 控制台 **Apps → New app → GitHub repository** 选择该仓库，区域选离你近的（如 `nl-ams`、`us-lax`、`sg`）
-3. 设置环境变量 `ALTARE_API_KEY`（建议同时设置 `ACCESS_CODE`）
+2. 控制台 **Apps → New app → GitHub repository** 选择该仓库，区域选离你近的（如 `nl-ams`、`us-lax`、`us-dal`）
+3. 设置环境变量 `LLM_ROUTES` 与 `ACCESS_CODE`
 4. 健康检查路径填 `/health`
 5. 之后每次 `git push` 自动部署，或本地执行 `altr deploy`

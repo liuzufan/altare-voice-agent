@@ -174,7 +174,7 @@ function speak(text) {
   }
   stopSpeaking();
   setPhase('speaking');
-  const useServerTts = state.mode === 'server' && state.config?.serverAudio && !hasCjk(text);
+  const useServerTts = state.mode === 'server' && state.config?.serverTts && !hasCjk(text);
   if (useServerTts) serverSpeak(text);
   else browserSpeak(text);
 }
@@ -363,6 +363,11 @@ async function askLlm() {
         if (!payload || payload === '[DONE]') continue;
         try {
           const chunk = JSON.parse(payload);
+          if (chunk.voice_route) {
+            els.badge.textContent = `当前线路：${chunk.voice_route}`;
+            if (chunk.voice_fallback) toast(`主力线路不可用，已自动切换到 ${chunk.voice_route}`);
+            continue;
+          }
           const delta = chunk.choices?.[0]?.delta?.content || chunk.choices?.[0]?.message?.content || '';
           if (delta) {
             full += delta;
@@ -410,8 +415,8 @@ function toggleOrb() {
 function updateHint() {
   els.hint.textContent =
     state.mode === 'browser'
-      ? '语音识别与朗读在浏览器内完成，推荐 Chrome / Edge；不额外消耗语音额度。'
-      : '识别使用 Whisper，英文回复用 Aura 朗读（中文回复自动改用浏览器朗读）；会消耗 Altare API 额度。';
+      ? '语音识别与朗读在浏览器内完成，推荐 Chrome / Edge；对话线路按「主力 → 备用」自动切换。'
+      : '识别使用云端 Whisper，中文回复自动改用浏览器朗读；对话线路按「主力 → 备用」自动切换。';
 }
 
 async function init() {
@@ -422,17 +427,22 @@ async function init() {
     const res = await fetch('/api/config');
     state.config = await res.json();
   } catch {
-    state.config = { model: '未知', serverAudio: false, accessRequired: false, sttModel: '', ttsModel: '', ttsVoice: '' };
+    state.config = { routes: [], serverStt: false, serverTts: false, accessRequired: false, sttModel: '', ttsModel: '', ttsVoice: '' };
     toast('无法读取服务配置');
   }
 
-  els.badge.textContent = `模型 ${state.config.model}`;
-  els.badge.title = `语音识别 ${state.config.sttModel} · 语音合成 ${state.config.ttsModel}`;
+  const routes = Array.isArray(state.config.routes) ? state.config.routes : [];
+  if (routes.length > 0) {
+    els.badge.textContent = routes.length > 1 ? `主力 ${routes[0].name} · 备用 ${routes.length - 1} 条` : `线路 ${routes[0].name}`;
+    els.badge.title = routes.map((r, i) => `${i === 0 ? '主力' : `备用${i}`}：${r.name}（${r.model} @ ${r.host}）`).join('\n');
+  } else {
+    els.badge.textContent = '未配置模型线路';
+  }
 
-  if (!state.config.serverAudio) {
+  if (!state.config.serverStt) {
     const option = els.mode.querySelector('option[value="server"]');
     option.disabled = true;
-    option.textContent = 'Altare 云端语音（未配置密钥）';
+    option.textContent = '云端语音识别（未配置）';
   }
 
   if (state.config.accessRequired) {
@@ -440,8 +450,8 @@ async function init() {
     els.accessCode.value = state.accessCode;
   }
 
-  if (!SpeechRecognitionImpl && !state.config.serverAudio) {
-    els.hint.textContent = '当前浏览器不支持语音识别且未启用云端语音，请使用 Chrome / Edge 打开。';
+  if (!SpeechRecognitionImpl && !state.config.serverStt) {
+    els.hint.textContent = '当前浏览器不支持语音识别且未启用云端识别，请使用 Chrome / Edge 打开。';
   } else {
     updateHint();
   }

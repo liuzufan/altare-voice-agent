@@ -12,11 +12,11 @@ const HOST = '0.0.0.0';
 const BASE_URL = (process.env.ALTARE_AI_BASE_URL || 'https://inference.altare.global/v1').replace(/\/+$/, '');
 const API_KEY = process.env.ALTARE_API_KEY || '';
 const LLM_MODEL = process.env.LLM_MODEL || 'glm-5.3-flash';
-const STT_MODEL = process.env.STT_MODEL || 'whisper-large-v3-turbo';
 const TTS_MODEL = process.env.TTS_MODEL || 'aura-2-en';
 const TTS_VOICE = process.env.TTS_VOICE || 'luna';
 const ACCESS_CODE = process.env.ACCESS_CODE || '';
 const MAX_TOKENS = Number(process.env.MAX_TOKENS || 400);
+const ROUTE_TIMEOUT_MS = Number(process.env.ROUTE_TIMEOUT_MS || 20000);
 
 const SYSTEM_PROMPT =
   process.env.SYSTEM_PROMPT ||
@@ -39,6 +39,76 @@ const STATIC_FILES = {
   '/styles.css': { file: 'styles.css', type: 'text/css; charset=utf-8' },
   '/favicon.svg': { file: 'favicon.svg', type: 'image/svg+xml' },
 };
+
+function normalizeRoute(raw, fallbackName) {
+  if (!raw || typeof raw !== 'object') return null;
+  const baseUrl = typeof raw.baseUrl === 'string' ? raw.baseUrl.trim().replace(/\/+$/, '') : '';
+  const apiKey = typeof raw.apiKey === 'string' ? raw.apiKey.trim() : '';
+  const model = typeof raw.model === 'string' ? raw.model.trim() : '';
+  if (!baseUrl || !apiKey || !model) return null;
+  return {
+    name: String(raw.name || fallbackName || model).slice(0, 48),
+    baseUrl,
+    apiKey,
+    model,
+    extraBody: raw.extraBody && typeof raw.extraBody === 'object' ? raw.extraBody : null,
+    headers: raw.headers && typeof raw.headers === 'object' ? raw.headers : null,
+  };
+}
+
+function loadRoutes() {
+  const routes = [];
+
+  if (process.env.LLM_ROUTES) {
+    try {
+      const parsed = JSON.parse(process.env.LLM_ROUTES);
+      if (Array.isArray(parsed)) {
+        parsed.forEach((item, index) => {
+          const route = normalizeRoute(item, `线路 ${index + 1}`);
+          if (route) routes.push(route);
+        });
+      } else {
+        console.error('LLM_ROUTES must be a JSON array');
+      }
+    } catch (err) {
+      console.error(`LLM_ROUTES is not valid JSON: ${err.message}`);
+    }
+  }
+
+  if (routes.length === 0 && API_KEY) {
+    routes.push({
+      name: `Altare · ${LLM_MODEL}`,
+      baseUrl: BASE_URL,
+      apiKey: API_KEY,
+      model: LLM_MODEL,
+      extraBody: null,
+      headers: null,
+    });
+  }
+
+  return routes;
+}
+
+function loadStt() {
+  if (process.env.STT_API_KEY) {
+    return {
+      baseUrl: (process.env.STT_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/+$/, ''),
+      apiKey: process.env.STT_API_KEY,
+      model: process.env.STT_MODEL || 'whisper-large-v3-turbo',
+    };
+  }
+  if (API_KEY) {
+    return {
+      baseUrl: BASE_URL,
+      apiKey: API_KEY,
+      model: process.env.STT_MODEL || 'whisper-large-v3-turbo',
+    };
+  }
+  return null;
+}
+
+const ROUTES = loadRoutes();
+const STT = loadStt();
 
 const hits = new Map();
 
@@ -94,8 +164,49 @@ function clientIp(req) {
   return req.socket.remoteAddress || 'unknown';
 }
 
+function extractErrorMessage(text, status) {
+  let message = (text || '').slice(0, 500);
+  try {
+    const parsed = JSON.parse(text);
+    message = parsed?.error?.message || parsed?.error?.msg || parsed?.message || parsed?.msg || message;
+    if (typeof parsed?.error === 'string') message = parsed.error;
+  } catch {
+    /* keep raw text */
+  }
+  return message || `上游返回 ${status}`;
+}
+
+async function callRoute(route, payload) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ROUTE_TIMEOUT_MS);
+  try {
+    const body = {
+      model: route.model,
+      messages: payload.messages,
+      stream: true,
+      max_tokens: MAX_TOKENS,
+      ...(route.extraBody || {}),
+    };
+    const upstream = await fetch(`${route.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${route.apiKey}`,
+        'content-type': 'application/json',
+        ...(route.headers || {}),
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    return upstream;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function handleChat(req, res) {
-  if (!API_KEY) return sendJson(res, 503, { error: '服务器未配置 ALTARE_API_KEY' });
+  if (ROUTES.length === 0) {
+    return sendJson(res, 503, { error: '服务器没有配置任何模型线路（LLM_ROUTES 或 ALTARE_API_KEY）' });
+  }
 
   let payload;
   try {
@@ -116,64 +227,64 @@ async function handleChat(req, res) {
     return sendJson(res, 400, { error: '至少需要一条用户消息' });
   }
 
-  let upstream;
-  try {
-    upstream = await fetch(`${BASE_URL}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${API_KEY}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: LLM_MODEL,
-        messages: [{ role: 'system', content: SYSTEM_PROMPT }, ...history],
-        stream: true,
-        max_tokens: MAX_TOKENS,
-      }),
-    });
-  } catch (err) {
-    return sendJson(res, 502, { error: `无法连接模型服务：${err.message}` });
-  }
+  const messages = [{ role: 'system', content: SYSTEM_PROMPT }, ...history];
+  const failures = [];
 
-  if (!upstream.ok || !upstream.body) {
-    const detail = await upstream.text().catch(() => '');
-    let message = detail.slice(0, 500);
+  for (let index = 0; index < ROUTES.length; index += 1) {
+    const route = ROUTES[index];
+    let upstream;
     try {
-      const parsed = JSON.parse(detail);
-      message = parsed?.error?.message || parsed?.message || message;
-    } catch {
-      /* keep raw text */
+      upstream = await callRoute(route, { messages });
+    } catch (err) {
+      const reason = err?.name === 'AbortError' ? '响应超时' : err?.message || '网络错误';
+      failures.push(`${route.name}: ${reason}`);
+      continue;
     }
-    const passthrough = upstream.status === 402 || upstream.status === 429 ? upstream.status : 502;
-    return sendJson(res, passthrough, {
-      error: message || `模型服务返回 ${upstream.status}`,
-      status: upstream.status,
+
+    if (!upstream.ok || !upstream.body) {
+      const detail = await upstream.text().catch(() => '');
+      failures.push(`${route.name}: ${extractErrorMessage(detail, upstream.status)}`);
+      continue;
+    }
+
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+      'x-voice-route': encodeURIComponent(route.name),
     });
-  }
+    res.write(
+      `data: ${JSON.stringify({
+        voice_route: route.name,
+        voice_model: route.model,
+        voice_fallback: index > 0,
+      })}\n\n`,
+    );
 
-  res.writeHead(200, {
-    'content-type': 'text/event-stream; charset=utf-8',
-    'cache-control': 'no-cache, no-transform',
-    connection: 'keep-alive',
-    'x-accel-buffering': 'no',
-  });
-
-  const reader = upstream.body.getReader();
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      res.write(value);
+    const reader = upstream.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        res.write(value);
+      }
+    } catch {
+      /* client went away or upstream broke mid-stream */
+    } finally {
+      res.end();
     }
-  } catch {
-    /* client went away or upstream broke mid-stream */
-  } finally {
-    res.end();
+    return;
   }
+
+  return sendJson(res, 502, {
+    error: `所有线路都不可用：${failures.join('；')}`,
+    failures,
+  });
 }
 
 async function handleStt(req, res) {
-  if (!API_KEY) return sendJson(res, 503, { error: '服务器未配置 ALTARE_API_KEY' });
+  if (!STT) return sendJson(res, 503, { error: '服务器未配置语音识别（STT_API_KEY 或 ALTARE_API_KEY）' });
 
   const contentType = req.headers['content-type'] || '';
   if (!contentType.startsWith('multipart/form-data')) {
@@ -189,10 +300,10 @@ async function handleStt(req, res) {
 
   let upstream;
   try {
-    upstream = await fetch(`${BASE_URL}/audio/transcriptions`, {
+    upstream = await fetch(`${STT.baseUrl}/audio/transcriptions`, {
       method: 'POST',
       headers: {
-        authorization: `Bearer ${API_KEY}`,
+        authorization: `Bearer ${STT.apiKey}`,
         'content-type': contentType,
       },
       body,
@@ -203,14 +314,7 @@ async function handleStt(req, res) {
 
   const text = await upstream.text();
   if (!upstream.ok) {
-    let message = text.slice(0, 500);
-    try {
-      const parsed = JSON.parse(text);
-      message = parsed?.error?.message || parsed?.message || message;
-    } catch {
-      /* keep raw text */
-    }
-    return sendJson(res, 502, { error: message || `转写服务返回 ${upstream.status}`, status: upstream.status });
+    return sendJson(res, 502, { error: extractErrorMessage(text, upstream.status), status: upstream.status });
   }
 
   try {
@@ -221,7 +325,7 @@ async function handleStt(req, res) {
 }
 
 async function handleTts(req, res) {
-  if (!API_KEY) return sendJson(res, 503, { error: '服务器未配置 ALTARE_API_KEY' });
+  if (!API_KEY) return sendJson(res, 503, { error: '服务器未配置 ALTARE_API_KEY，无法使用云端朗读' });
 
   let payload;
   try {
@@ -254,14 +358,7 @@ async function handleTts(req, res) {
 
   if (!upstream.ok) {
     const detail = await upstream.text().catch(() => '');
-    let message = detail.slice(0, 500);
-    try {
-      const parsed = JSON.parse(detail);
-      message = parsed?.error?.message || parsed?.message || message;
-    } catch {
-      /* keep raw text */
-    }
-    return sendJson(res, 502, { error: message || `语音合成服务返回 ${upstream.status}`, status: upstream.status });
+    return sendJson(res, 502, { error: extractErrorMessage(detail, upstream.status), status: upstream.status });
   }
 
   const audio = Buffer.from(await upstream.arrayBuffer());
@@ -291,16 +388,17 @@ const server = http.createServer(async (req, res) => {
   const route = url.pathname;
 
   if (req.method === 'GET' && route === '/health') {
-    return sendJson(res, 200, { status: 'ok', model: LLM_MODEL, keyConfigured: Boolean(API_KEY) });
+    return sendJson(res, 200, { status: 'ok', routes: ROUTES.length, stt: Boolean(STT) });
   }
 
   if (req.method === 'GET' && route === '/api/config') {
     return sendJson(res, 200, {
-      model: LLM_MODEL,
-      sttModel: STT_MODEL,
+      routes: ROUTES.map((r) => ({ name: r.name, model: r.model, host: safeHost(r.baseUrl) })),
+      sttModel: STT ? STT.model : '',
       ttsModel: TTS_MODEL,
       ttsVoice: TTS_VOICE,
-      serverAudio: Boolean(API_KEY),
+      serverStt: Boolean(STT),
+      serverTts: Boolean(API_KEY),
       accessRequired: Boolean(ACCESS_CODE),
     });
   }
@@ -323,7 +421,17 @@ const server = http.createServer(async (req, res) => {
   return sendJson(res, 404, { error: 'not found' });
 });
 
+function safeHost(value) {
+  try {
+    return new URL(value).host;
+  } catch {
+    return '';
+  }
+}
+
 server.listen(PORT, HOST, () => {
   console.log(`voice-agent listening on http://${HOST}:${PORT}`);
-  console.log(`model=${LLM_MODEL} key=${API_KEY ? 'configured' : 'missing'} accessCode=${ACCESS_CODE ? 'on' : 'off'}`);
+  console.log(
+    `routes=${ROUTES.length ? ROUTES.map((r, i) => `${i === 0 ? 'primary' : `fallback${i}`}:${r.model}`).join(',') : 'none'} stt=${STT ? STT.model : 'off'} tts=${API_KEY ? TTS_MODEL : 'off'} accessCode=${ACCESS_CODE ? 'on' : 'off'}`,
+  );
 });
